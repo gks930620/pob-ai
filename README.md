@@ -18,8 +18,8 @@ Path of Building 프로그램은 따로 설치하지 않아도 됩니다. 설치
 ## 설치
 
 ```
-git clone <이 저장소 주소> pob_ai
-cd pob_ai
+git clone https://github.com/gks930620/pob-ai.git
+cd pob-ai
 python install.py
 ```
 
