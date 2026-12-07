@@ -6,3 +6,6 @@ __pycache__/
 bridge/generated/
 pob_gui.log
 dist/
+
+# own AI: collected player data stays on this PC
+자체AI/data/

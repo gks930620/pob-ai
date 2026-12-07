@@ -1,0 +1,162 @@
+"""Collect the builds of the league's top characters from the game's official site.
+
+    python 자체AI/수집/collect.py ladder  [--league Covens] [--top 2000]
+    python 자체AI/수집/collect.py builds  [--league Covens] [--limit 500]
+    python 자체AI/수집/collect.py status  [--league Covens]
+
+Step 1 (ladder) saves who is on the ladder. Step 2 (builds) downloads, for each character
+whose profile is public, the equipped items with their gems and the passive tree: the same
+data Path of Building's own "Import from website" reads. Both steps can be stopped and
+started again; what is already on disk is skipped.
+
+Rules this keeps to:
+- only the official site (pathofexile.com). poe.ninja does not allow other programs to
+  read its builds data, so it is not used.
+- the request pace the site announces in its X-Rate-Limit headers, plus a margin, and a
+  full stop when the site says "too many requests".
+- private characters are never requested. Account names stay in 자체AI/data/, which is not
+  uploaded to GitHub.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+DATA = HERE.parent / "data"
+SITE = "https://www.pathofexile.com"
+AGENT = "pob-ai data collection (github.com/gks930620/pob-ai)"
+PAGE = 200  # the ladder gives at most this many entries per request
+
+
+class Pace:
+    """Waits between requests so that no announced limit is reached.
+
+    The site sends e.g. "X-Rate-Limit-Ip: 5:5:10,10:10:30" = at most 5 requests per 5 s
+    (else locked out 10 s) and 10 per 10 s. We use at most 80% of every limit."""
+
+    def __init__(self, floor: float) -> None:
+        self.gap, self.floor, self.last = floor, floor, 0.0
+
+    def wait(self) -> None:
+        pause = self.last + self.gap - time.time()
+        if pause > 0:
+            time.sleep(pause)
+        self.last = time.time()
+
+    def learn(self, headers) -> None:
+        gap = self.floor
+        for kind in (headers.get("X-Rate-Limit-Rules") or "").split(","):
+            for rule in (headers.get(f"X-Rate-Limit-{kind.strip()}") or "").split(","):
+                parts = rule.split(":")
+                if len(parts) == 3 and int(parts[0]) > 0:
+                    gap = max(gap, 1.25 * int(parts[1]) / int(parts[0]))
+        self.gap = gap
+
+
+def get(url: str, pace: Pace):
+    """JSON of the address, or None when the character is private or gone."""
+    for attempt in range(4):
+        pace.wait()
+        req = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=40) as r:
+                pace.learn(r.headers)
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as ex:
+            pace.learn(ex.headers)
+            if ex.code == 429:  # asked to slow down: do exactly what it says, then go slower
+                rest = int(ex.headers.get("Retry-After") or 120)
+                print(f"  the site asked for a pause of {rest}s", flush=True)
+                time.sleep(rest + 5)
+                pace.floor *= 1.5
+                continue
+            if ex.code in (403, 404):
+                return None
+            if ex.code >= 500 and attempt < 3:
+                time.sleep(30)
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == 3:
+                raise
+            time.sleep(30)
+    return None
+
+
+def ladder(league: str, top: int) -> None:
+    out = DATA / league / "ladder.jsonl"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    have = sum(1 for _ in out.open(encoding="utf-8")) if out.exists() else 0
+    pace = Pace(3.0)
+    with out.open("a", encoding="utf-8") as f:
+        while have < top:
+            q = urllib.parse.urlencode({"limit": min(PAGE, top - have), "offset": have})
+            page = get(f"{SITE}/api/ladders/{urllib.parse.quote(league)}?{q}", pace)
+            entries = (page or {}).get("entries") or []
+            if not entries:
+                break
+            for e in entries:
+                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+            have += len(entries)
+            print(f"  ladder: {have} / {top}", flush=True)
+    print(f"{out}: {have} characters")
+
+
+def entries(league: str) -> list[dict]:
+    path = DATA / league / "ladder.jsonl"
+    if not path.exists():
+        sys.exit("Run the 'ladder' step first.")
+    return [json.loads(line) for line in path.open(encoding="utf-8") if line.strip()]
+
+
+def builds(league: str, limit: int) -> None:
+    raw = DATA / league / "raw"
+    raw.mkdir(parents=True, exist_ok=True)
+    skipped = DATA / league / "unavailable.txt"
+    gone = set(skipped.read_text(encoding="utf-8").split()) if skipped.exists() else set()
+    pace = Pace(2.0)
+    done = 0
+    for e in entries(league):
+        if done >= limit:
+            break
+        rank = e["rank"]
+        target = raw / f"{rank:05d}.json"
+        if target.exists() or str(rank) in gone or not e.get("public"):
+            continue
+        q = urllib.parse.urlencode({"accountName": e["account"]["name"], "character": e["character"]["name"], "realm": "pc"})
+        items = get(f"{SITE}/character-window/get-items?{q}", pace)
+        tree = get(f"{SITE}/character-window/get-passive-skills?{q}", pace) if items else None
+        if not items or not tree:
+            with skipped.open("a", encoding="utf-8") as f:
+                f.write(f"{rank}\n")
+            continue
+        target.write_text(json.dumps({"ladder": e, "items": items, "passives": tree}, ensure_ascii=False), encoding="utf-8")
+        done += 1
+        if done % 10 == 0 or done == limit:
+            print(f"  builds: {done} / {limit} this run (rank {rank}, one request every {pace.gap:.1f}s)", flush=True)
+    print(f"{raw}: {len(list(raw.glob('*.json')))} builds on disk")
+
+
+def status(league: str) -> None:
+    folder = DATA / league
+    all_ = entries(league)
+    public = sum(1 for e in all_ if e.get("public"))
+    have = len(list((folder / "raw").glob("*.json"))) if (folder / "raw").exists() else 0
+    print(f"ladder: {len(all_)} characters, {public} public; builds on disk: {have}")
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("step", choices=["ladder", "builds", "status"])
+    p.add_argument("--league", default="Covens")
+    p.add_argument("--top", type=int, default=2000, help="ladder: how many ranks to list")
+    p.add_argument("--limit", type=int, default=500, help="builds: how many to download in this run")
+    a = p.parse_args()
+    {"ladder": lambda: ladder(a.league, a.top), "builds": lambda: builds(a.league, a.limit), "status": lambda: status(a.league)}[a.step]()
