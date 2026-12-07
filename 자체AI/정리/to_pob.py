@@ -6,7 +6,8 @@ For every file in data/<league>/raw/ this loads the character into the real PoB 
 (the same import PoB's own "Import from website" does) and writes
 
     data/<league>/pob/<rank>.xml        the build, opens in Path of Building
-    data/<league>/summary.jsonl         one line per build: class, main skill, stats ...
+    data/<league>/summary.jsonl         one line per build: class, main skill, stats, gems,
+                                        items, keystones, notables, allocated passive ids
 
 Already converted characters are skipped, so it can run again while collection goes on.
 """
@@ -43,13 +44,21 @@ def main(league: str, limit: int) -> None:
                 engine.new()
                 info = engine.call("import_character", json.dumps(char), json.dumps(d["items"]), json.dumps(d["passives"]))
                 stats = {s["stat"]: s["value"] for s in engine.call("stats") if s.get("stat") in STATS}
+                skills = [{"main": g.get("main", False), "slot": g.get("slot"), "enabled": g.get("enabled", True),
+                           "gems": [{"name": x["name"], "support": x.get("support", False), "level": x.get("level"),
+                                     "quality": x.get("quality")} for x in g.get("gems", [])]}
+                          for g in engine.call("skills")]
+                items = [{"slot": i.get("slot"), "name": i.get("name"), "base": i.get("base"), "rarity": i.get("rarity")}
+                         for i in engine.call("items")]
+                tree = engine.call("tree")
                 target.write_text(engine.export_xml(), encoding="utf-8")
             except Exception as ex:  # one odd character must not stop the rest
                 failed += 1
                 print(f"  rank {raw.stem}: {str(ex)[:120]}")
                 continue
             row = {"rank": d["ladder"]["rank"], "level": char.get("level"), "class": char.get("class"),
-                   "dead": d["ladder"].get("dead", False), "info": info, "stats": stats}
+                   "dead": d["ladder"].get("dead", False), "info": info, "stats": stats,
+                   "skills": skills, "items": items, "tree": tree, "nodes": d["passives"].get("hashes", [])}
             table.write(json.dumps(row, ensure_ascii=False) + "\n")
             done += 1
             if done % 20 == 0:
