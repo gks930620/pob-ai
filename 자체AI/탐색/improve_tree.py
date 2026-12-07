@@ -2,7 +2,8 @@
 
     python 자체AI/탐색/improve_tree.py --rank 12                one build
     python 자체AI/탐색/improve_tree.py --limit 5                 the first five usable builds
-    options: --goal balance|dps|tank   --rounds 15   --league Covens
+    python 자체AI/탐색/improve_tree.py --limit 5 --model         let the trained model advise
+    options: --goal balance|dps|tank   --rounds 15   --league Covens   --held-out
 
 Each round takes out the points that matter least, spends them again on whatever raises the
 score most, and keeps the result only when the score rose. The score is damage x toughness as
@@ -17,6 +18,7 @@ import argparse
 import json
 import sys
 import time
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -27,7 +29,12 @@ from pob_engine import PobEngine  # noqa: E402
 GOALS = {"balance": (1.0, 1.0), "dps": (1.0, 0.3), "tank": (0.3, 1.0)}
 
 
-def improve(engine: PobEngine, xml: Path, goal: str, rounds: int, log, rank: str) -> dict | None:
+def held_out(rank: str) -> bool:
+    """The builds the model was never trained on (same rule as 학습/train.py)."""
+    return zlib.crc32(rank.encode()) % 5 == 0
+
+
+def improve(engine: PobEngine, xml: Path, goal: str, rounds: int, log, rank: str, advisor=None) -> dict | None:
     engine.load_xml(xml.read_text(encoding="utf-8"), xml.stem)
     # a freshly imported character has no charges switched on, which makes charge nodes look worthless
     for key in ("usePowerCharges", "useFrenzyCharges", "useEnduranceCharges"):
@@ -39,8 +46,11 @@ def improve(engine: PobEngine, xml: Path, goal: str, rounds: int, log, rank: str
         print(f"{rank}: 장비를 벗겨 두었거나 계산할 스킬이 없어 건너뜀")
         return None
     w = GOALS[goal]
+    engine.run("search.advise(nil, nil) search.take_calcs()")
     print(f"\n[{rank}] {main['skill']}  딜 {start['dps']:,.0f} / 생존력 {start['ehp']:,.0f} / 포인트 {start['points']}")
     for n in range(1, rounds + 1):
+        if advisor:
+            advisor.advise(engine)
         r = json.loads(engine.run(f"return search.round({w[0]}, {w[1]}, 5, 6)"))
         if not r.get("improved"):
             print(f"  {n}번째: 더 나은 바꿈을 찾지 못해 멈춤")
@@ -49,19 +59,28 @@ def improve(engine: PobEngine, xml: Path, goal: str, rounds: int, log, rank: str
               f"{', '.join(r['added'])}  점수 +{r['gainPct']:.1f}%")
         log.write(json.dumps({"rank": rank, "skill": main["skill"], "goal": goal, "round": n, **r}, ensure_ascii=False) + "\n")
     end = json.loads(engine.run("return search.state()"))
+    calcs = int(engine.run("return search.take_calcs()"))
     print(f"  결과: 딜 {start['dps']:,.0f} → {end['dps']:,.0f} ({100 * (end['dps'] / start['dps'] - 1):+.1f}%), "
           f"생존력 {start['ehp']:,.0f} → {end['ehp']:,.0f} ({100 * (end['ehp'] / start['ehp'] - 1):+.1f}%), "
-          f"포인트 {start['points']} → {end['points']}")
-    return {"rank": rank, "skill": main["skill"], "start": start, "end": end}
+          f"포인트 {start['points']} → {end['points']}, PoB 계산 {calcs:,}번")
+    return {"rank": rank, "skill": main["skill"], "start": start, "end": end, "calcs": calcs}
 
 
-def main(league: str, rank: int | None, limit: int, goal: str, rounds: int) -> None:
+def main(league: str, rank: int | None, limit: int, goal: str, rounds: int, model: bool, only_held_out: bool) -> None:
     folder = DATA / league
-    out = folder / "탐색"
+    out = folder / ("탐색_모델" if model else "탐색")
     out.mkdir(parents=True, exist_ok=True)
     files = sorted((folder / "pob").glob("*.xml"))
     if rank is not None:
         files = [f for f in files if int(f.stem) == rank]
+    if only_held_out:
+        files = [f for f in files if held_out(f.stem)]
+    advisor = None
+    if model:
+        sys.path.insert(0, str(HERE.parent / "학습"))
+        from advisor import Advisor
+        advisor = Advisor(folder / "학습" / "model.pt")
+    results = []
     engine = PobEngine()
     engine.run((HERE / "search.lua").read_text(encoding="utf-8"), name="search.lua")
     done, began = 0, time.time()
@@ -70,14 +89,16 @@ def main(league: str, rank: int | None, limit: int, goal: str, rounds: int) -> N
             if done >= limit:
                 break
             try:
-                res = improve(engine, f, goal, rounds, log, f.stem)
+                res = improve(engine, f, goal, rounds, log, f.stem, advisor)
             except Exception as ex:  # one odd build must not stop the rest
                 print(f"{f.stem}: {str(ex)[:150]}")
                 continue
             if res:
                 (out / f.name).write_text(engine.export_xml(), encoding="utf-8")
                 done += 1
+                results.append(res)
             log.flush()
+    (out / "summary.json").write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
     print(f"\n{done}개 빌드, {time.time() - began:.0f}초. 결과: {out}")
 
 
@@ -88,5 +109,7 @@ if __name__ == "__main__":
     p.add_argument("--limit", type=int, default=1)
     p.add_argument("--goal", choices=list(GOALS), default="balance")
     p.add_argument("--rounds", type=int, default=15)
+    p.add_argument("--model", action="store_true", help="let the trained model say what to keep and what to try")
+    p.add_argument("--held-out", action="store_true", help="only builds the model was not trained on")
     a = p.parse_args()
-    main(a.league, a.rank, a.limit, a.goal, a.rounds)
+    main(a.league, a.rank, a.limit, a.goal, a.rounds, a.model, a.held_out)

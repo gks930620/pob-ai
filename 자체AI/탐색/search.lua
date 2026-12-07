@@ -80,13 +80,14 @@ local function removable(maxPoints)
 			local set, points, ok, names = {}, 0, true, {}
 			for _, d in ipairs(node.depends) do
 				-- keystones define the build; they are neither removed nor added
-				if not plain(d) or d.type == "Keystone" then ok = false break end
+				if not plain(d) or d.type == "Keystone" or (search.protect and search.protect[d.id]) then ok = false break end
 				set[d] = true
 				if d.type ~= "Mastery" then points = points + 1 end
 				if d.type == "Notable" or d.type == "Keystone" then names[#names + 1] = d.dn end
 			end
 			if ok and points > 0 then
 				local o = calc({ removeNodes = set }, false)
+				search.calcs = (search.calcs or 0) + 1
 				local loss = s0 - score(o)
 				-- A notable whose removal changes nothing is one the calculator cannot see (leech, extra
 				-- projectiles, utility). A top player took it for a reason, so it is not free to remove.
@@ -106,14 +107,16 @@ local function spend(points, skip)
 	while points > 0 do
 		local calc, base = build.calcsTab:GetMiscCalculator()
 		local s0, p0 = score(base), problems(base)
+		search.calcs = (search.calcs or 0) + 1
 		local best, bestGain
 		for _, node in pairs(build.spec.nodes) do
 			if not node.alloc and plain(node) and node.type ~= "Mastery" and node.path and node.pathDist
-				and node.pathDist <= points and not skip[node.id]
+				and node.pathDist <= points and not skip[node.id] and (not search.shortlist or search.shortlist[node.id])
 				and (node.type == "Notable" or (node.type == "Normal" and node.pathDist == 1)) then
 				local add = {}
 				for _, p in ipairs(node.path) do add[p] = true end
 				local o = calc({ addNodes = add }, false)
+				search.calcs = search.calcs + 1
 				local gain = (score(o) - s0) / node.pathDist
 				if problems(o) <= p0 and gain > 0 and (not bestGain or gain > bestGain) then best, bestGain = node, gain end
 			end
@@ -156,4 +159,142 @@ function search.round(dpsWeight, ehpWeight, maxPoints, tries)
 		recalc()
 	end
 	return dkjson.encode({ improved = false, tried = tried })
+end
+
+-- ---------------------------------------------------------------------------
+-- Material for learning: for the build as it stands, what every single change would do.
+-- ---------------------------------------------------------------------------
+local function delta(new, old)
+	if old <= 0 then return 0 end
+	if new <= 0 then return -5 end
+	return math.max(-5, math.min(5, math.log(new / old)))
+end
+
+function search.scan(maxPoints)
+	maxPoints = maxPoints or 6
+	recalc()
+	local calc, base = build.calcsTab:GetMiscCalculator()
+	local d0, e0, p0 = dpsOf(base), ehpOf(base), problems(base)
+	local alloc = {}
+	for id, node in pairs(build.spec.allocNodes) do
+		if node.type ~= "ClassStart" and node.type ~= "AscendClassStart" then alloc[#alloc + 1] = id end
+	end
+	local adds, removes = {}, {}
+	for id, node in pairs(build.spec.nodes) do
+		if not node.alloc and plain(node) and node.type ~= "Mastery" and node.path and node.pathDist
+			and node.pathDist <= maxPoints and (node.type ~= "Normal" or node.pathDist <= 2) then
+			local add = {}
+			for _, p in ipairs(node.path) do add[p] = true end
+			local o = calc({ addNodes = add }, false)
+			adds[#adds + 1] = { id = id, pts = node.pathDist, d = delta(dpsOf(o), d0), e = delta(ehpOf(o), e0),
+				bad = problems(o) > p0 or nil }
+		end
+	end
+	for id, node in pairs(build.spec.allocNodes) do
+		if plain(node) and node.depends and #node.depends <= maxPoints then
+			local set, points, ok = {}, 0, true
+			for _, dep in ipairs(node.depends) do
+				if not plain(dep) then ok = false break end
+				set[dep] = true
+				if dep.type ~= "Mastery" then points = points + 1 end
+			end
+			if ok and points > 0 then
+				local o = calc({ removeNodes = set }, false)
+				removes[#removes + 1] = { id = id, pts = points, d = delta(dpsOf(o), d0), e = delta(ehpOf(o), e0),
+					bad = problems(o) > p0 or nil }
+			end
+		end
+	end
+	local weapons = {}
+	for _, name in ipairs({ "Weapon 1", "Weapon 2" }) do
+		local slot = build.itemsTab.slots[name]
+		local item = slot and build.itemsTab.items[slot.selItemId]
+		weapons[#weapons + 1] = item and item.type or "None"
+	end
+	local skill = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player.mainSkill
+	return dkjson.encode({ class = build.spec.curClassName, ascendancy = build.spec.curAscendClassName,
+		skill = skill and skill.activeEffect.grantedEffect.name or "?", weapons = weapons, level = build.characterLevel,
+		dps = d0, ehp = e0, alloc = alloc, adds = adds, removes = removes })
+end
+
+-- Take some points out at random, so the same build can be looked at in many unfinished states.
+function search.perturb(points, seed)
+	math.randomseed(seed or 1)
+	local guard = 0
+	while points > 0 and guard < 200 do
+		guard = guard + 1
+		local pool = {}
+		for _, node in pairs(build.spec.allocNodes) do
+			if plain(node) and node.depends and #node.depends <= math.min(points, 4) then
+				local ok = true
+				for _, dep in ipairs(node.depends) do if not plain(dep) then ok = false break end end
+				if ok then pool[#pool + 1] = node end
+			end
+		end
+		if #pool == 0 then break end
+		table.sort(pool, function(a, b) return a.id < b.id end)
+		local node = pool[math.random(#pool)]
+		local n = 0
+		for _, dep in ipairs(node.depends) do if dep.type ~= "Mastery" then n = n + 1 end end
+		build.spec:DeallocNode(node)
+		points = points - math.max(n, 1)
+	end
+	recalc()
+	return "true"
+end
+
+-- Names and kinds of every node, so reports can show names instead of numbers.
+function search.node_table()
+	local t = {}
+	for id, node in pairs(build.spec.nodes) do
+		if plain(node) and node.dn then t[tostring(id)] = { name = node.dn, type = node.type } end
+	end
+	return dkjson.encode(t)
+end
+
+-- What the model needs to know about the build as it stands, without calculating anything.
+function search.describe(maxPoints)
+	maxPoints = maxPoints or 6
+	local alloc, adds, notables = {}, {}, {}
+	for id, node in pairs(build.spec.allocNodes) do
+		if node.type ~= "ClassStart" and node.type ~= "AscendClassStart" then alloc[#alloc + 1] = id end
+		if plain(node) and node.type == "Notable" then notables[#notables + 1] = id end
+	end
+	for id, node in pairs(build.spec.nodes) do
+		if not node.alloc and plain(node) and node.type ~= "Mastery" and node.type ~= "Keystone" and node.path
+			and node.pathDist and node.pathDist <= maxPoints and (node.type ~= "Normal" or node.pathDist <= 2) then
+			adds[#adds + 1] = { id = id, pts = node.pathDist }
+		end
+	end
+	local weapons = {}
+	for _, name in ipairs({ "Weapon 1", "Weapon 2" }) do
+		local slot = build.itemsTab.slots[name]
+		local item = slot and build.itemsTab.items[slot.selItemId]
+		weapons[#weapons + 1] = item and item.type or "None"
+	end
+	local o = build.calcsTab.mainOutput
+	local skill = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player.mainSkill
+	return dkjson.encode({ ascendancy = build.spec.curAscendClassName, weapons = weapons,
+		skill = skill and skill.activeEffect.grantedEffect.name or "?", dps = dpsOf(o), ehp = ehpOf(o),
+		alloc = alloc, adds = adds, notables = notables })
+end
+
+-- Hand over the model's advice: ids that must stay, and ids worth trying (nil = try everything).
+function search.advise(protectJson, shortlistJson)
+	search.protect, search.shortlist = nil, nil
+	if protectJson then
+		search.protect = {}
+		for _, id in ipairs(dkjson.decode(protectJson)) do search.protect[id] = true end
+	end
+	if shortlistJson then
+		search.shortlist = {}
+		for _, id in ipairs(dkjson.decode(shortlistJson)) do search.shortlist[id] = true end
+	end
+	return "true"
+end
+
+function search.take_calcs()
+	local n = search.calcs or 0
+	search.calcs = 0
+	return tostring(n)
 end
