@@ -366,4 +366,5 @@ t["^x7F7F7FAttack Damage: ^7%g%% of base"]="^x7F7F7F공격 피해: ^7기본의 {
 t["DPS power: %g   Defence power: %g"]="DPS 효율: {1}   방어 효율: {2}"
 t["%s's Trigger: %s"]="{1}의 발동: {2}"
 t["%s's Trigger"]="{1}의 발동"
+t["^x7F7F7FLevel: ^7%d (Max)"]="^x7F7F7F레벨: ^7{1} (최대)"
 return t

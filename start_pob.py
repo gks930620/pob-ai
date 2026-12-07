@@ -173,6 +173,13 @@ if __name__ == "__main__":
     try:
         start()
         print("Path of Building is starting. Claude can use it once the window is open.")
+    except SystemExit as ex:
+        if ex.code in (0, None):  # an ordinary end, e.g. handing over to the updated program
+            raise
+        if sys.stdout is None or not sys.stdout.isatty():
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, f"Path of Building을 시작하지 못했습니다.\n\n{ex}", "PoB + Claude", 0x10)
+        raise
     except BaseException as ex:  # started from the desktop icon there is no console: show the problem in a box
         if sys.stdout is None or not sys.stdout.isatty():
             import ctypes
