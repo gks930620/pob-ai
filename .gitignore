@@ -2,3 +2,7 @@ pob/
 builds/
 __pycache__/
 *.pyc
+.pob_gui.json
+bridge/generated/
+pob_gui.log
+dist/

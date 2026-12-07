@@ -21,20 +21,23 @@ os.dup2(2, 1)
 sys.stdout = sys.stderr
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pob_engine import PobEngine, POB_DIR  # noqa: E402
+from pob_engine import GuiEngine, PobEngine, POB_DIR  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "builds"
 
-_engine: PobEngine | None = None
-_loaded = False
+_headless: PobEngine | None = None
 
 
 def engine() -> PobEngine:
-    global _engine
-    if _engine is None:
-        _engine = PobEngine()
-    return _engine
+    """The PoB window if one is open (edits show live), otherwise a hidden engine."""
+    gui = GuiEngine.connect()
+    if gui:
+        return gui
+    global _headless
+    if _headless is None:
+        _headless = PobEngine()
+    return _headless
 
 
 def build_dirs() -> list[Path]:
@@ -92,9 +95,11 @@ def fetch_share_code(url: str) -> str:
 
 
 def need_build() -> PobEngine:
-    if not _loaded:
-        raise RuntimeError("No build loaded. Call load_build first.")
-    return engine()
+    e = engine()
+    if not e.ready():
+        raise RuntimeError("PoB is not showing a build; open one in the window or call load_build." if e.live
+                           else "No build loaded. Call load_build first.")
+    return e
 
 
 def overview() -> dict:
@@ -104,7 +109,8 @@ def overview() -> dict:
         if (s["stat"], s["label"]) not in seen:
             seen.add((s["stat"], s["label"]))
             stats.append(s)
-    return {"info": e.call("info"), "stats": stats}
+    target = "PoB window (changes show live on screen)" if e.live else "hidden engine (no window open)"
+    return {"target": target, "info": e.call("info"), "stats": stats}
 
 
 # ---------------------------------------------------------------------------
@@ -117,14 +123,14 @@ def t_list_builds(_):
 
 
 def t_load_build(a):
-    global _loaded
     e = engine()
+    kw = {"discard_unsaved": bool(a.get("discard_unsaved"))}
     if a.get("url"):
-        e.load_code(fetch_share_code(a["url"]), a.get("name", "imported"))
+        e.load_code(fetch_share_code(a["url"]), a.get("name", "imported"), **kw)
     elif a.get("code"):
-        e.load_code(a["code"], a.get("name", "imported"))
+        e.load_code(a["code"], a.get("name", "imported"), **kw)
     elif a.get("xml"):
-        e.load_xml(a["xml"], a.get("name", "imported"))
+        e.load_xml(a["xml"], a.get("name", "imported"), **kw)
     else:
         path = a.get("path")
         if not path:
@@ -132,8 +138,7 @@ def t_load_build(a):
             if not builds:
                 raise RuntimeError("No saved builds found; pass path, code or xml.")
             path = str(builds[0])
-        e.load_file(path)
-    _loaded = True
+        e.load_file(path, **kw)
     return overview()
 
 
@@ -176,7 +181,7 @@ def t_checkpoint(a):
 def t_restore(a):
     if a["name"] not in _checkpoints:
         raise RuntimeError(f"no checkpoint {a['name']}; have {list(_checkpoints)}")
-    engine().load_xml(_checkpoints[a["name"]]["xml"], a["name"])
+    engine().load_xml(_checkpoints[a["name"]]["xml"], a["name"], discard_unsaved=True)
     return overview()
 
 
@@ -201,7 +206,6 @@ def t_list_characters(a):
 
 
 def t_import_character(a):
-    global _loaded
     realm = a.get("realm", "pc")
     base = "https://www.pathofexile.com/character-window/"
     chars = json.loads(http_get(base + "get-characters?" + urllib.parse.urlencode({"accountName": a["account"], "realm": realm})))
@@ -214,8 +218,9 @@ def t_import_character(a):
     items, passives = http_get(base + "get-items?" + q), http_get(base + "get-passive-skills?" + q)
     if items.strip() == "false" or passives.strip() == "false":
         raise RuntimeError("PoE API refused the character data (characters tab may be private).")
-    engine().call("import_character", json.dumps(char), items, passives)
-    _loaded = True
+    e = engine()
+    e.new(discard_unsaved=bool(a.get("discard_unsaved")))
+    e.call("import_character", json.dumps(char), items, passives)
     return overview()
 
 
@@ -224,10 +229,106 @@ def t_export_code(_):
 
 
 def t_new_build(a):
-    global _loaded
-    r = engine().call("new_build", a.get("class_name"), a.get("ascendancy"), a.get("level"))
-    _loaded = True
-    return r
+    e = engine()
+    e.new(discard_unsaved=bool(a.get("discard_unsaved")))
+    return e.call("setup_new_build", a.get("class_name"), a.get("ascendancy"), a.get("level"))
+
+
+def t_open_window(_):
+    if GuiEngine.connect():
+        return "The PoB window is already open and connected."
+    import importlib.util
+    import time
+    spec = importlib.util.spec_from_file_location("start_pob", ROOT / "start_pob.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    xml = _headless.export_xml() if _headless and _headless.ready() else None
+    mod.start()
+    for _ in range(90):
+        time.sleep(0.5)
+        gui = GuiEngine.connect()
+        if gui and gui.ready():
+            if xml:  # carry over what was being worked on
+                gui.load_xml(xml, "claude-build", discard_unsaved=True)
+            return {"opened": True, "carriedOverBuild": bool(xml), "status": gui.status()}
+    raise RuntimeError("The PoB window did not come up within 45 seconds.")
+
+
+def t_window_status(_):
+    gui = GuiEngine.connect()
+    return {"windowOpen": True, **gui.status()} if gui else {"windowOpen": False, "note": "Using the hidden engine. Call open_pob_window to work in a visible PoB window."}
+
+
+def t_trade_price(a):
+    import trade
+    return trade.price(name=a.get("name"), base=a.get("base"), stats=a.get("stats"), realm=a.get("realm"),
+                       league=a.get("league"), limit=a.get("limit") or 10, online=a.get("online", True),
+                       corrupted=a.get("corrupted"), min_links=a.get("min_links"), details=bool(a.get("details")))
+
+
+def t_trade_rate(a):
+    import trade
+    return trade.currency_rate(a.get("want") or "divine", a.get("have") or "chaos", a.get("realm"), a.get("league"))
+
+
+def t_trade_stats(a):
+    import trade
+    return trade.find_stats(a["query"], a.get("limit") or 15)
+
+
+def t_game_status(_):
+    """What the game currently is, versus what this copy of PoB knows."""
+    import trade
+    out = {}
+    m = re.search(r'<Version number="([^"]+)"', (ROOT / "pob" / "manifest.xml").read_text(encoding="utf-8"))
+    out["pobVersion"] = m.group(1) if m else None
+    m = re.search(r'treeVersionList = \{(.*?)\}', (ROOT / "pob" / "src" / "GameVersions.lua").read_text(encoding="utf-8"), re.S)
+    trees = re.findall(r'"(\d+_\d+)"', m.group(1)) if m else []
+    out["newestPassiveTreeInPob"] = trees[-1].replace("_", ".") if trees else None
+    for realm in ("kakao", "global"):
+        try:
+            out[realm + "Leagues"] = trade.leagues(realm)
+        except RuntimeError as ex:
+            out[realm + "Leagues"] = str(ex)
+    try:
+        latest = json.loads(http_get("https://api.github.com/repos/PathOfBuildingCommunity/PathOfBuilding/releases/latest"))
+        out["latestPobRelease"] = {"version": latest.get("tag_name"), "published": (latest.get("published_at") or "")[:10]}
+        if out["pobVersion"] and latest.get("tag_name", "").lstrip("v") != out["pobVersion"]:
+            out["pobIsOutdated"] = "This PoB is older than the latest release, so new league items, gems and balance changes may be missing. Update with: python install.py --update"
+    except RuntimeError as ex:
+        out["latestPobRelease"] = str(ex)
+    out["note"] = "The first league listed is the current challenge league. PoB's numbers are those of pobVersion."
+    return out
+
+
+def t_wiki(a):
+    """Item / skill / mechanic page from poedb.tw (data mined from the current game)."""
+    import html
+    lang = "kr" if (a.get("language") or "en").lower() in ("ko", "kr") else "us"
+    page = re.sub(r"['’,]", "", a["title"].strip()).replace(" ", "_")
+    url = f"https://poedb.tw/{lang}/{urllib.parse.quote(page)}"
+    try:
+        raw = http_get(url)
+    except RuntimeError as ex:
+        if "404" in str(ex):
+            return {"error": f"poedb has no page named {a['title']!r}. Use the exact English name of the item, gem, passive or keyword."}
+        raise
+    m = re.search(r"<main.*?</main>", raw, re.S)
+    raw = m.group(0) if m else raw
+    raw = re.sub(r"<(script|style|nav|footer|ins)\b.*?</\1>", "", raw, flags=re.S)
+    raw = re.sub(r"<br\s*/?>|</(p|div|tr|li|h\d|table)>", "\n", raw)
+    raw = re.sub(r"</t[dh]>", " | ", raw)
+    text = html.unescape(re.sub(r"<[^>]+>", "", raw))
+    text = re.sub(r"\n\s*\n+", "\n", re.sub(r"[ \t]+", " ", text)).strip()
+    limit = a.get("max_chars") or 6000
+    return {"url": url, "text": text[:limit], "truncated": len(text) > limit}
+
+
+def t_set_language(a):
+    gui = GuiEngine.connect()
+    if not gui:
+        raise RuntimeError("The language switch belongs to the PoB window; open it first (open_pob_window).")
+    return {"language": gui.call("set_language", a["language"])}
 
 
 S, N, B, I = {"type": "string"}, {"type": "number"}, {"type": "boolean"}, {"type": "integer"}
@@ -237,7 +338,7 @@ TOOLS = {
     "list_builds": (t_list_builds, "List builds saved by the Path of Building GUI (newest first).", {}, []),
     "load_build": (t_load_build,
         "Load a build into the PoB engine and return its summary and sidebar stats. Give one of: url (pobb.in / pastebin / poe.ninja / maxroll / pob.codes / rentry / poedb link), code (PoB share code), path (XML file or text file with a share code), xml. With no argument, loads the build most recently saved in the PoB GUI.",
-        {"url": S, "path": S, "code": S, "xml": S, "name": S}, []),
+        {"url": S, "path": S, "code": S, "xml": S, "name": S, "discard_unsaved": B}, []),
     "get_overview": (lambda a: (need_build(), overview())[1], "Class, level, main skill and all sidebar stats (DPS, EHP, life, resists...) of the loaded build.", {}, []),
     "get_skills": (simple("skills"), "Socket groups and gems of the loaded build.", {}, []),
     "get_items": (simple("items"), "Equipped items with full item text.", {}, []),
@@ -290,8 +391,19 @@ TOOLS = {
     "set_flask_active": (simple("set_flask_active", "slot", "active"), "Edit: toggle a flask on or off.", {"slot": S, "active": B}, ["slot", "active"]),
     "find_uniques": (simple("find_uniques", "query", "limit"), "Search PoB's unique item database by name or mod text. Returns item text usable with item_impact/equip_item.", {"query": S, "limit": I}, ["query"]),
     "find_item_bases": (simple("find_bases", "query", "item_type"), "Search base item types (for writing rare item text).", {"query": S, "item_type": S}, []),
+    # --- item knowledge, game version, prices ---
+    "find_item_mods": (simple("find_mods", "query", "item_tag", "limit"), "Search the modifiers that can roll on items (prefixes/suffixes with tier names, required item level, and which item kinds they roll on). item_tag narrows to one kind, e.g. ring, amulet, belt, helmet, body_armour, gloves, boots, bow, wand, shield.", {"query": S, "item_tag": S, "limit": I}, ["query"]),
+    "check_build_validity": (simple("check_validity"), "Check the loaded build against the current game data: outdated passive tree, uniques that are unobtainable or use legacy stats, legacy/removed gems, league-specific drops. Run this before recommending or finishing a build, together with game_status.", {}, []),
+    "game_status": (t_game_status, "Current leagues (Korean and international servers), this PoB's version and newest passive tree, and whether a newer PoB release exists. Use it to make sure advice fits the league being played.", {}, []),
+    "wiki_lookup": (t_wiki, "Read the poedb.tw page of an item, gem, passive, keyword or mechanic: exact stats, drop sources, related items, release version. title is the exact English name, e.g. Kaom's Heart, Spell Suppression. language 'ko' returns the Korean page with the official Korean names.", {"title": S, "language": S, "max_chars": I}, ["title"]),
+    "trade_price": (t_trade_price, "Asking prices on the official trade site. realm 'kakao' = Korean server (default), 'global' = international. Give name (exact English unique/gem/currency item name) and/or base (base type) and/or stats: a list of {stat, min, max} where stat is modifier text like '+# to maximum Life' or a filter id from find_trade_stats. League defaults to the current challenge league. Paced: a few seconds per call, so ask only for what matters.", {"name": S, "base": S, "stats": {"type": "array", "items": {"type": "object"}}, "realm": S, "league": S, "limit": I, "online": B, "corrupted": B, "min_links": I, "details": B}, []),
+    "trade_currency_rate": (t_trade_rate, "Exchange rate between two currencies on the trade site, e.g. want='divine', have='chaos' (ids: chaos, divine, exalted, mirror, alch, vaal...).", {"want": S, "have": S, "realm": S, "league": S}, []),
+    "find_trade_stats": (t_trade_stats, "Look up trade filter ids for a modifier (pseudo totals such as 'total elemental resistance' are listed first). Use the id in trade_price stats.", {"query": S, "limit": I}, ["query"]),
+    "set_language": (t_set_language, "Switch the PoB window between Korean ('ko') and English ('en'). Same as the language button in the window.", {"language": S}, ["language"]),
     # --- build ---
-    "new_build": (t_new_build, "Start an empty build. Replaces the loaded build.", {"class_name": S, "ascendancy": S, "level": I}, []),
+    "new_build": (t_new_build, "Start an empty build. Replaces the loaded build.", {"class_name": S, "ascendancy": S, "level": I, "discard_unsaved": B}, []),
+    "open_pob_window": (t_open_window, "Open the real Path of Building window with the live link. From then on every tool reads and edits the build shown on screen, and the user can edit it too. Carries over the build currently loaded in the hidden engine.", {}, []),
+    "pob_window_status": (t_window_status, "Whether a live PoB window is connected, which build it shows and whether it has unsaved changes. When a window is open, load/new refuse to replace unsaved work unless discard_unsaved=true.", {}, []),
     "checkpoint": (t_checkpoint, "Remember the current build state under a name, to compare or restore later.", {"name": S}, ["name"]),
     "restore_checkpoint": (t_restore, "Edit: go back to a remembered build state.", {"name": S}, ["name"]),
     "compare_to_checkpoint": (t_compare, "Key stat differences between a checkpoint and the current build.", {"name": S}, ["name"]),
@@ -299,7 +411,7 @@ TOOLS = {
     # --- remaining GUI features ---
     "export_code": (t_export_code, "PoB share code of the loaded build (paste into PoB: Import/Export Build > Import from code).", {}, []),
     "list_characters": (t_list_characters, "List an account's PoE1 characters from the official site (profile and characters tab must be public). account looks like Name#1234.", {"account": S, "realm": S}, ["account"]),
-    "import_character": (t_import_character, "Import a live character (items, gems, passive tree) from the official site into a fresh build. Config options are not imported.", {"account": S, "character": S, "realm": S}, ["account", "character"]),
+    "import_character": (t_import_character, "Import a live character (items, gems, passive tree) from the official site into a fresh build. Config options are not imported.", {"account": S, "character": S, "realm": S, "discard_unsaved": B}, ["account", "character"]),
     "new_tree_spec": (simple("new_spec", "title", "copy_from"), "Edit: add a passive tree spec (empty, or a copy of spec index copy_from) and switch to it.", {"title": S, "copy_from": I}, []),
     "rename_tree_spec": (simple("rename_spec", "index", "title"), "Edit: rename a passive tree spec.", {"index": I, "title": S}, ["index", "title"]),
     "delete_tree_spec": (simple("delete_spec", "index"), "Edit: delete a passive tree spec.", {"index": I}, ["index"]),

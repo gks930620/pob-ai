@@ -34,6 +34,15 @@ local function recalc()
 end
 bridge.recalc = function() recalc() return true end
 
+-- Keep the top bar of the window in step with values changed from code.
+function syncLevelControl()
+	local c = build.controls and build.controls.characterLevel
+	if c and c.SetText then pcall(c.SetText, c, tostring(build.characterLevel)) end
+	if build.controls and build.controls.levelScalingButton then
+		build.controls.levelScalingButton.label = build.characterLevelAutoMode and "Auto" or "Manual"
+	end
+end
+
 -- Stats shown in PoB's sidebar, in the same order and with the same labels.
 function bridge.stats()
 	local out = build.calcsTab.mainOutput
@@ -152,6 +161,7 @@ end
 function bridge.set_config(key, value)
 	build.configTab.input[key] = value
 	build.configTab:BuildModList()
+	pcall(build.configTab.UpdateControls, build.configTab) -- keep the Configuration tab display in sync
 	recalc()
 	return true
 end
@@ -179,6 +189,7 @@ end
 function bridge.set_level(level)
 	build.characterLevel = level
 	build.characterLevelAutoMode = false
+	syncLevelControl()
 	recalc()
 	return true
 end
@@ -202,7 +213,10 @@ local function diff(base, new)
 end
 
 local function findNode(name)
-	local lname = name:lower()
+	-- a node id also works ("2491"): jewel sockets share one name
+	local byId = tonumber((tostring(name):gsub("^#", "")))
+	if byId and build.spec.nodes[byId] then return build.spec.nodes[byId] end
+	local lname = tostring(name):lower()
 	local best
 	for _, node in pairs(build.spec.nodes) do
 		if node.dn and node.dn:lower() == lname and not node.ascendancyName then
@@ -370,7 +384,12 @@ function bridge.equip_item(itemText, slotName)
 	slot:SetSelItemId(item.id)
 	build.itemsTab:PopulateSlots()
 	recalc()
-	return { slot = slotName, item = item.name }
+	local res = { slot = slotName, item = item.name }
+	if slot.nodeId and not build.spec.allocNodes[slot.nodeId] then
+		-- as in the game, a jewel does nothing (and a cluster jewel adds no passives) until its socket is allocated
+		res.note = "This jewel socket is not allocated yet, so the jewel has no effect. Allocate it with alloc_node name=\"" .. slot.nodeId .. "\"."
+	end
+	return res
 end
 
 function bridge.config_options(query)
@@ -705,6 +724,7 @@ function bridge.set_class(className, ascendancy)
 		if not found then return { error = "unknown ascendancy for " .. spec.curClassName .. ": " .. ascendancy } end
 	end
 	spec:AddUndoState()
+	pcall(spec.SetWindowTitleWithBuildClass, spec)
 	recalc()
 	return bridge.tree()
 end
@@ -786,7 +806,17 @@ function bridge.set_flask_active(slotName, active)
 	return bridge.list_slots()
 end
 
+-- PoB fills its unique/rare item databases over the first frames after start.
+local function waitForItemDBs()
+	local guard = 0
+	while (main.uniqueDB.loading or main.rareDB.loading) and guard < 2000 do
+		runCallback("OnFrame")
+		guard = guard + 1
+	end
+end
+
 function bridge.find_uniques(query, limit)
+	waitForItemDBs()
 	local q, res = query:lower(), {}
 	for name, item in pairs(main.uniqueDB.list) do
 		local hit = name:lower():find(q, 1, true)
@@ -820,11 +850,12 @@ end
 -- ===========================================================================
 -- Build level
 -- ===========================================================================
-function bridge.new_build(className, ascendancy, level)
-	newBuild()
+-- Applied to a freshly created empty build (the caller creates it first).
+function bridge.setup_new_build(className, ascendancy, level)
 	if level then
 		build.characterLevel = level
 		build.characterLevelAutoMode = false
+		syncLevelControl()
 	end
 	if className then
 		local r = bridge.set_class(className, ascendancy)
@@ -1024,6 +1055,7 @@ function bridge.minion_stats()
 end
 
 function bridge.find_rare_templates(query)
+	waitForItemDBs()
 	local q, res = (query or ""):lower(), {}
 	for name, item in pairs(main.rareDB.list) do
 		if name:lower():find(q, 1, true) or (item.baseName or ""):lower():find(q, 1, true) or (item.type or ""):lower():find(q, 1, true) then
@@ -1040,7 +1072,6 @@ end
 function bridge.import_character(charJson, itemsJson, passivesJson)
 	local char, items, passives = dkjson.decode(charJson), dkjson.decode(itemsJson), dkjson.decode(passivesJson)
 	if not char or not items or not passives then return { error = "could not parse character data" } end
-	newBuild()
 	local itemData = copyTable(char)
 	itemData.equipment = items.items
 	itemData.guardian = items.guardian
@@ -1056,4 +1087,225 @@ function bridge.import_character(charJson, itemsJson, passivesJson)
 	pcall(function() build.mainSocketGroup = build.importTab:GuessMainSocketGroup() end)
 	recalc()
 	return bridge.info()
+end
+
+-- Item knowledge and "is this still valid in the current game" -----------------
+
+-- Search rollable item modifiers (prefixes/suffixes and other crafted/special mods).
+-- itemTag narrows to mods that can roll on that kind of item (e.g. "ring", "helmet", "bow", "body_armour").
+function bridge.find_mods(query, itemTag, limit)
+	local q = (query or ""):lower()
+	limit = limit or 30
+	local res = {}
+	for id, mod in pairs(data.itemMods.Item) do
+		local text = table.concat(mod, " / ")
+		if text:lower():find(q, 1, true) or (mod.affix or ""):lower():find(q, 1, true) then
+			local rollsOn, ok = {}, itemTag == nil
+			for i, key in ipairs(mod.weightKey or {}) do
+				if (mod.weightVal[i] or 0) > 0 then
+					if key ~= "default" then t_insert(rollsOn, key) end
+					if itemTag and (key == itemTag or key == "default") then ok = true end
+				elseif itemTag and key == itemTag then
+					ok = false
+					break
+				end
+			end
+			if ok then
+				t_insert(res, { id = id, kind = mod.type, name = mod.affix, itemLevel = mod.level, text = text,
+					group = mod.group, rollsOn = rollsOn, tags = mod.modTags })
+			end
+		end
+	end
+	local function rank(m) return (m.kind == "Prefix" or m.kind == "Suffix") and 0 or 1 end
+	table.sort(res, function(a, b)
+		if rank(a) ~= rank(b) then return rank(a) < rank(b) end -- ordinary prefixes/suffixes first
+		if a.group ~= b.group then return tostring(a.group) < tostring(b.group) end
+		return (a.itemLevel or 0) > (b.itemLevel or 0)
+	end)
+	local out = {}
+	for i = 1, math.min(limit, #res) do out[i] = res[i] end
+	return { total = #res, mods = out }
+end
+
+local function uniqueEntry(item)
+	waitForItemDBs()
+	for name, entry in pairs(main.uniqueDB.list) do
+		if entry.title == item.title and entry.baseName == item.baseName then return entry end
+	end
+	return item.title and main.uniqueDB.byTitle[item.title:lower()]
+end
+
+-- Everything in the loaded build that does not match the current game data in this PoB.
+function bridge.check_validity()
+	local problems = {}
+	local function add(kind, what, detail) t_insert(problems, { kind = kind, what = what, detail = detail }) end
+	local spec = build.spec
+	if spec.treeVersion ~= latestTreeVersion then
+		add("tree", "Passive tree " .. tostring(spec.treeVersion):gsub("_", "."),
+			"The build uses an old passive tree; the newest in this PoB is " .. latestTreeVersion:gsub("_", ".") .. ". Nodes may have moved or changed. Convert it in the Tree tab.")
+	end
+	for slotName, slot in pairs(build.itemsTab.slots) do
+		local item = slot.selItemId and build.itemsTab.items[slot.selItemId]
+		if item and item.rarity == "UNIQUE" or item and item.rarity == "RELIC" then
+			local entry = uniqueEntry(item)
+			if not entry then
+				add("item", item.name, "Unique not found in this PoB's database (" .. slotName .. "): renamed, removed, or newer than this PoB.")
+			else
+				if entry.source == "No longer obtainable" or entry.league == "Race Events" then
+					add("item", item.name, "No longer obtainable in a new league (" .. slotName .. "); only exists as old copies in Standard.")
+				end
+				if item.variantList and item.variant and #item.variantList > 1 then
+					local chosen = item.variantList[item.variant]
+					if chosen and chosen:match("^Pre ") then
+						add("item", item.name, "Uses the legacy version '" .. chosen .. "' (" .. slotName .. "); a newly found one has the '" .. item.variantList[#item.variantList] .. "' stats.")
+					end
+				end
+				if entry.league then
+					add("note", item.name, "League-specific drop: " .. entry.league .. (entry.source and (" / " .. entry.source) or "") .. " (" .. slotName .. ").")
+				end
+			end
+		end
+	end
+	for _, group in ipairs(build.skillsTab.socketGroupList) do
+		for _, gem in ipairs(group.gemList) do
+			if gem.nameSpec and gem.nameSpec ~= "" then
+				if not gem.gemData and not gem.grantedEffect then
+					add("gem", gem.nameSpec, "Gem not found in this PoB's data: removed from the game, renamed, or newer than this PoB.")
+				elseif gem.gemData and gem.gemData.grantedEffect and gem.gemData.grantedEffect.legacy then
+					add("gem", gem.nameSpec, "Legacy gem: can no longer be obtained in a new league.")
+				end
+			end
+		end
+	end
+	for _, r in ipairs(bridge.check_item_rolls()) do
+		if r.level == "impossible" then
+			add("item", r.item, "'" .. r.line .. "' is higher than any modifier can roll today (at most " .. tostring(r.highestPossible) .. " on this item type, " .. r.slot .. "): a legacy item or a typo. A newly made one will be weaker.")
+		else
+			add("note", r.item, "'" .. r.line .. "' is above the best ordinary roll (" .. tostring(r.highestNormal) .. " on this item type, " .. r.slot .. "): needs essence/influence/special crafting, or it is a legacy item. Expect it to be expensive or unavailable.")
+		end
+	end
+	local blocking = 0
+	for _, p in ipairs(problems) do if p.kind ~= "note" then blocking = blocking + 1 end end
+	return {
+		pobVersion = launch and launch.versionNumber, newestTreeInPob = (latestTreeVersion:gsub("_", ".")),
+		buildTree = (tostring(spec.treeVersion):gsub("_", ".")), problemCount = blocking, findings = problems,
+		limits = "Rare item values are compared with today's highest rolls (stacking of different modifiers is allowed for, so borderline cases pass). Changed gem numbers are not listed: stats always use this PoB's current data.",
+	}
+end
+
+-- Rare/magic items: values higher than any modifier can roll today ---------------
+
+local RANGE_PAT = "%(%-?[%d%.]+%-%-?[%d%.]+%)"
+-- "+(70-84) to maximum Life" / "+85 to maximum Life" -> "+# to maximum Life", { 84 } / { 85 }
+local function lineTemplate(line)
+	local vals = {}
+	local s = line:gsub(RANGE_PAT, function(r)
+		local a, b = r:match("%((%-?[%d%.]+)%-(%-?[%d%.]+)%)")
+		t_insert(vals, math.max(tonumber(a) or 0, tonumber(b) or 0))
+		return "\1"
+	end)
+	local out, pos, order = {}, 1, {}
+	local ri = 0
+	-- walk left to right so ranges and plain numbers keep their order
+	while pos <= #s do
+		local c = s:sub(pos, pos)
+		if c == "\1" then
+			ri = ri + 1
+			t_insert(order, vals[ri])
+			t_insert(out, "#")
+			pos = pos + 1
+		else
+			local num = s:match("^%d+%.?%d*", pos)
+			if num then
+				if num:sub(-1) == "." then num = num:sub(1, -2) end
+				t_insert(order, tonumber(num))
+				t_insert(out, "#")
+				pos = pos + #num
+			else
+				t_insert(out, c)
+				pos = pos + 1
+			end
+		end
+	end
+	return table.concat(out), order
+end
+
+local rollIndex
+-- template -> { { group = , max = {..}, mod = } ... } for every rollable modifier line
+local function buildRollIndex()
+	if rollIndex then return rollIndex end
+	rollIndex = {}
+	for id, mod in pairs(data.itemMods.Item) do
+		for i = 1, #mod do
+			local tpl, maxes = lineTemplate(mod[i])
+			if #maxes > 0 then
+				rollIndex[tpl] = rollIndex[tpl] or {}
+				t_insert(rollIndex[tpl], { group = mod.group or id, max = maxes, mod = mod })
+			end
+		end
+	end
+	return rollIndex
+end
+
+-- "natural": rolls on this kind of item with ordinary crafting; "special": only through
+-- essences, influence, delve and the like (no spawn weight anywhere); nil: cannot appear.
+local function rollKind(mod, tags)
+	local natural = false
+	for i, key in ipairs(mod.weightKey or {}) do
+		if (mod.weightVal[i] or 0) > 0 then natural = true end
+	end
+	if not natural then return "special" end
+	for i, key in ipairs(mod.weightKey or {}) do
+		if key == "default" or tags[key] then return (mod.weightVal[i] or 0) > 0 and "natural" or nil end
+	end
+end
+
+function bridge.check_item_rolls(slotName)
+	local index = buildRollIndex()
+	local found = {}
+	for name, slot in pairs(build.itemsTab.slots) do
+		local item = slot.selItemId and build.itemsTab.items[slot.selItemId]
+		if item and (not slotName or name == slotName) and (item.rarity == "RARE" or item.rarity == "MAGIC") and item.base then
+			local tags = item.base.tags or {}
+			-- quality on jewellery (catalysts) can raise values by up to 20%
+			local slack = (item.type == "Ring" or item.type == "Amulet" or item.type == "Belt") and 1.2 or 1.0
+			for _, modLine in ipairs(item.explicitModLines or {}) do
+				local tpl, vals = lineTemplate(modLine.line)
+				local entries = index[tpl]
+				if entries and #vals > 0 then
+					-- best roll per modifier group; an item can carry the same line twice
+					-- (a plain and a hybrid modifier), so the two best groups are added up
+					local natural, any = {}, {}
+					for _, e in ipairs(entries) do
+						local kind = (e.mod.type == "Prefix" or e.mod.type == "Suffix") and #e.max == #vals and rollKind(e.mod, tags)
+						if kind then
+							for _, bucket in ipairs(kind == "natural" and { natural, any } or { any }) do
+								bucket[e.group] = bucket[e.group] or {}
+								for i, m in ipairs(e.max) do bucket[e.group][i] = math.max(bucket[e.group][i] or 0, m) end
+							end
+						end
+					end
+					local function topTwo(bucket, i)
+						local top, second = 0, 0
+						for _, maxes in pairs(bucket) do
+							local m = maxes[i] or 0
+							if m > top then top, second = m, top elseif m > second then second = m end
+						end
+						return top + second
+					end
+					for i, v in ipairs(vals) do
+						local normal, special = topTwo(natural, i) * slack, topTwo(any, i) * slack
+						if special > 0 and v > special + 0.001 then
+							t_insert(found, { slot = name, item = item.name, line = modLine.line, value = v, level = "impossible", highestPossible = num(special) })
+							break
+						elseif normal > 0 and v > normal + 0.001 then
+							t_insert(found, { slot = name, item = item.name, line = modLine.line, value = v, level = "special", highestNormal = num(normal) })
+							break
+						end
+					end
+				end
+			end
+		end
+	end
+	return found
 end

@@ -3,6 +3,7 @@
     python install.py              download PoB, self-test, register with Claude Code
     python install.py --desktop    also register with the Claude Desktop app
     python install.py --no-register   download and self-test only
+    python install.py --update     move PoB to its newest release (new league data), then self-test
 """
 from __future__ import annotations
 
@@ -50,6 +51,28 @@ def get_pob() -> None:
     print("[ok] PoB downloaded")
 
 
+def update_pob() -> None:
+    """Move the PoB copy to the newest release so it knows the current league. Only files
+    that changed are downloaded (no git needed). Saved builds (pob/src/Builds) are not touched."""
+    sys.path.insert(0, str(ROOT / "bridge"))
+    import pob_update
+    try:
+        tag, now = pob_update.latest_tag(), pob_update.local_version()
+    except Exception as ex:
+        fail(f"Could not ask GitHub for the newest PoB release: {ex}")
+    if tag.lstrip("v") == now:
+        print(f"[ok] PoB is already the newest release ({tag})")
+        return
+    print(f"[..] Updating Path of Building {now or '?'} -> {tag.lstrip('v')} (close the PoB window first)")
+    try:
+        result = pob_update.update(tag, lambda d, t, n: print(f"     {d}/{t} {n[:70]}") if d % 25 == 0 else None)
+    except Exception as ex:
+        fail(f"Update failed: {ex}")
+    # dictionaries built from game data are rebuilt on the next start
+    (ROOT / "bridge" / "generated" / "ko.lua").unlink(missing_ok=True)
+    print(f"[ok] PoB is now {result['version']} ({result['files']} files changed). The self-test below shows whether the bridge still fits.")
+
+
 def self_test() -> None:
     print("[..] Starting the PoB engine")
     code = (
@@ -81,11 +104,25 @@ def register_claude_code() -> None:
         print("[ok] Registered with Claude Code (all folders). Restart Claude Code to use it.")
 
 
+def desktop_config() -> Path | None:
+    """Where the Claude Desktop app keeps its settings: the classic installer uses
+    %APPDATA%\\Claude, the Microsoft Store version a folder inside its app package."""
+    folders = [Path(os.environ.get("APPDATA", "")) / "Claude"]
+    packages = Path(os.environ.get("LOCALAPPDATA", "")) / "Packages"
+    if packages.is_dir():
+        folders += [p / "LocalCache" / "Roaming" / "Claude" for p in sorted(packages.glob("Claude_*"))]
+    for folder in folders:
+        if folder.is_dir():
+            return folder / "claude_desktop_config.json"
+    return None
+
+
 def register_desktop() -> None:
-    cfg = Path(os.environ.get("APPDATA", "")) / "Claude" / "claude_desktop_config.json"
-    if not cfg.parent.is_dir():
+    cfg = desktop_config()
+    if not cfg:
         print("[--] Claude Desktop not found; skipped.")
         return
+    print(f"[..] Claude Desktop settings: {cfg}")
     data = {}
     if cfg.exists():
         try:
@@ -98,16 +135,40 @@ def register_desktop() -> None:
     print("[ok] Registered with Claude Desktop. Quit and reopen the app to use it.")
 
 
+def create_shortcut() -> None:
+    """A desktop icon, so the program is started like any other: double-click, no command line."""
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    runner = pythonw if pythonw.exists() else Path(sys.executable)
+    icon = POB_DIR / "runtime" / "Path{space}of{space}Building.exe"
+    script = (
+        "$desk = [Environment]::GetFolderPath('Desktop'); "
+        "$link = Join-Path $desk 'Path of Building (Claude).lnk'; "
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($link); "
+        f"$s.TargetPath = '{runner}'; $s.Arguments = '-X utf8 \"{ROOT / 'start_pob.py'}\"'; "
+        f"$s.WorkingDirectory = '{ROOT}'; $s.IconLocation = '{icon},0'; "
+        "$s.Description = 'Path of Building + Claude'; $s.Save(); Write-Output $link"
+    )
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True)
+    if r.returncode != 0 or not r.stdout.strip():
+        print("[--] Could not make the desktop icon. Start with: python start_pob.py")
+    else:
+        print(f"[ok] Desktop icon made: {r.stdout.strip()}")
+
+
 def main() -> None:
     args = set(sys.argv[1:])
     check_environment()
     get_pob()
+    if "--update" in args:
+        update_pob()
     self_test()
     if "--no-register" not in args:
         register_claude_code()
         if "--desktop" in args:
             register_desktop()
-    print("\nDone. In Claude, paste a build link or code and ask about it.")
+    if "--no-shortcut" not in args and "--no-register" not in args:
+        create_shortcut()
+    print("\nDone. Double-click 'Path of Building (Claude)' on the desktop to start.")
 
 
 if __name__ == "__main__":

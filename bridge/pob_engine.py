@@ -97,22 +97,142 @@ class PobEngine:
         return json.loads(out) if out else None
 
     # -- high level ----------------------------------------------------
-    def load_xml(self, xml: str, name: str = "build") -> None:
+    live = False  # headless: nothing is shown on screen
+    _loaded = False
+
+    def load_xml(self, xml: str, name: str = "build", **_) -> None:
         self._set_global("__bridge_xml", xml)
         self.run(f"loadBuildFromXML(__bridge_xml, {json.dumps(name)}) __bridge_xml = nil")
+        self._loaded = True
 
-    def load_code(self, code: str, name: str = "build") -> None:
-        self.load_xml(code_to_xml(code), name)
+    def new(self, **_) -> None:
+        self.run("newBuild()")
+        self._loaded = True
 
-    def load_file(self, path: str) -> None:
+    def ready(self) -> bool:
+        return self._loaded
+
+    def load_code(self, code: str, name: str = "build", **kw) -> None:
+        self.load_xml(code_to_xml(code), name, **kw)
+
+    def load_file(self, path: str, **kw) -> None:
         text = Path(path).read_text(encoding="utf-8").strip()
         if text.lstrip().startswith("<"):
-            self.load_xml(text, Path(path).stem)
+            self.load_xml(text, Path(path).stem, **kw)
         else:
-            self.load_code(text, Path(path).stem)
+            self.load_code(text, Path(path).stem, **kw)
 
     def export_xml(self) -> str:
         return self.run("return build:SaveDB('bridge')")
 
     def export_code(self) -> str:
         return xml_to_code(self.export_xml())
+
+
+GUI_STATE = ROOT / ".pob_gui.json"
+
+
+class GuiEngine(PobEngine):
+    """Same interface as PobEngine, but talks to the Path of Building window that
+    is open on screen (started through start_pob.py), so edits show up live."""
+
+    live = True
+
+    def __init__(self, port: int, token: str):  # no Lua state of our own
+        self.port, self.token = port, token
+
+    @classmethod
+    def connect(cls) -> "GuiEngine | None":
+        try:
+            state = json.loads(GUI_STATE.read_text(encoding="utf-8"))
+            eng = cls(state["port"], state["token"])
+            eng._request("status")
+            return eng
+        except (OSError, ValueError, KeyError, LuaError):
+            return None
+
+    @staticmethod
+    def _wake() -> None:
+        """PoB stops running frames (and so stops answering) while its window is in
+        the background. Telling the window it is active keeps it running there."""
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        found = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def each(hwnd, _):
+            if user32.IsWindowVisible(hwnd):
+                buf = ctypes.create_unicode_buffer(300)
+                user32.GetWindowTextW(hwnd, buf, 300)
+                if buf.value.endswith("Path of Building"):
+                    found.append(hwnd)
+            return True
+
+        user32.EnumWindows(each, 0)
+        fg = user32.GetForegroundWindow()
+        for hwnd in found:
+            if user32.IsIconic(hwnd):
+                # A minimised PoB does not run at all: bring it back without taking focus.
+                user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+            if hwnd != fg:
+                user32.PostMessageW(hwnd, 0x0006, 1, 0)  # WM_ACTIVATE, WA_ACTIVE
+
+    def _request(self, fn: str, *args) -> object:
+        import socket
+        self._wake()
+        payload = json.dumps({"token": self.token, "fn": fn, "argc": len(args), "args": json.dumps(list(args))})
+        try:
+            with socket.create_connection(("127.0.0.1", self.port), timeout=3) as s:
+                s.settimeout(120)
+                s.sendall(payload.encode("utf-8") + b"\n")
+                buf = b""
+                while not buf.endswith(b"\n"):
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+        except OSError as ex:
+            raise LuaError(f"PoB window is not responding: {ex}") from None
+        reply = json.loads(buf.decode("utf-8"))
+        if not reply.get("ok"):
+            raise LuaError(reply.get("error") or "unknown error")
+        return json.loads(reply["result"]) if reply.get("result") else None
+
+    def call(self, func: str, *args) -> object:
+        return self._request(func, *args)
+
+    def run(self, chunk: str, name: str = "chunk"):
+        r = self._request("run_lua", chunk)
+        if isinstance(r, dict) and r.get("error"):
+            raise LuaError(r["error"])
+        return r.get("result") if isinstance(r, dict) else r
+
+    def status(self) -> dict:
+        return self._request("status")
+
+    def ready(self) -> bool:
+        return bool(self.status().get("ready"))
+
+    def _wait_ready(self) -> None:
+        import time
+        time.sleep(0.3)
+        for _ in range(150):
+            if self.ready():
+                return
+            time.sleep(0.2)
+        raise LuaError("PoB did not finish opening the build")
+
+    def _deferred(self, r) -> None:
+        if isinstance(r, dict) and r.get("error"):
+            raise LuaError(r["error"])
+        self._wait_ready()
+
+    def load_xml(self, xml: str, name: str = "build", discard_unsaved: bool = False, **_) -> None:
+        self._deferred(self._request("open_xml", xml, name, discard_unsaved))
+
+    def new(self, discard_unsaved: bool = False, **_) -> None:
+        self._deferred(self._request("open_new", discard_unsaved))
+
+    def export_xml(self) -> str:
+        return self.run("return build:SaveDB('bridge')")
