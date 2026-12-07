@@ -60,17 +60,27 @@ class Pace:
         self.gap = gap
 
 
+PACES: dict[str, Pace] = {}  # one per limit the site names (X-Rate-Limit-Policy)
+POLICY: dict[str, str] = {}  # which limit each kind of address falls under, learned from answers
+
+
 def get(url: str, pace: Pace):
-    """JSON of the address, or None when the character is private or gone."""
+    """JSON of the address, or None when the character is private or gone.
+
+    Items and passive trees turned out to have separate limits, so each kind of request is
+    paced by the limit the site itself names for it. If two kinds share a limit they share
+    the pace, because they then share the name."""
+    kind = url.split("?")[0]
     for attempt in range(4):
+        pace = PACES.get(POLICY.get(kind, ""), pace)
         pace.wait()
         req = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=40) as r:
-                pace.learn(r.headers)
+                pace = settle(kind, pace, r.headers)
                 return json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as ex:
-            pace.learn(ex.headers)
+            pace = settle(kind, pace, ex.headers)
             if ex.code == 429:  # asked to slow down: do exactly what it says, then go slower
                 rest = int(ex.headers.get("Retry-After") or 120)
                 print(f"  the site asked for a pause of {rest}s", flush=True)
@@ -88,6 +98,19 @@ def get(url: str, pace: Pace):
                 raise
             time.sleep(30)
     return None
+
+
+def settle(kind: str, pace: Pace, headers) -> Pace:
+    """Remember which limit this kind of address has and keep one pace per limit."""
+    name = headers.get("X-Rate-Limit-Policy") or ""
+    if name:
+        if name not in PACES:
+            PACES[name] = Pace(pace.floor)
+            PACES[name].last = pace.last
+        POLICY[kind] = name
+        pace = PACES[name]
+    pace.learn(headers)
+    return pace
 
 
 def ladder(league: str, top: int) -> None:
@@ -140,7 +163,8 @@ def builds(league: str, limit: int) -> None:
         target.write_text(json.dumps({"ladder": e, "items": items, "passives": tree}, ensure_ascii=False), encoding="utf-8")
         done += 1
         if done % 10 == 0 or done == limit:
-            print(f"  builds: {done} / {limit} this run (rank {rank}, one request every {pace.gap:.1f}s)", flush=True)
+            pacing = ", ".join(f"{n.replace('backend-', '').replace('-request-limit', '')} every {x.gap:.0f}s" for n, x in PACES.items())
+            print(f"  builds: {done} this run, rank {rank} ({pacing})", flush=True)
     print(f"{raw}: {len(list(raw.glob('*.json')))} builds on disk")
 
 
