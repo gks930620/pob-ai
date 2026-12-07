@@ -362,4 +362,8 @@ t["^7Game Version: %s"]="^7게임 버전: {1}"
 t["^7Tattoo Count: %s/50"]="^7문신 수: {1}/50"
 t["^xFFD700%s Gold ^7required to switch to this tree."]="^xFFD700{1} 골드 ^7(이 트리로 전환하는 데 필요)"
 end)();
+t["^x7F7F7FAttack Damage: ^7%g%% of base"]="^x7F7F7F공격 피해: ^7기본의 {1}%"
+t["DPS power: %g   Defence power: %g"]="DPS 효율: {1}   방어 효율: {2}"
+t["%s's Trigger: %s"]="{1}의 발동: {2}"
+t["%s's Trigger"]="{1}의 발동"
 return t

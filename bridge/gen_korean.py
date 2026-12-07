@@ -293,6 +293,32 @@ def add_game_files(d: Dictionary) -> None:
         print(f"Game text files were not available ({ex}); gem descriptions stay in English.")
 
 
+ITEM_DOMAINS = ("item", "flask", "misc", "abyss_jewel", "affliction_jewel")
+
+
+def add_affixes(d: Dictionary) -> None:
+    """Names of prefixes and suffixes, for magic item names: "Healthy Coral Ring of the Brute"
+    is "건강한 산호 반지 - 짐승" in the Korean client. Where one English name has several
+    Korean ones, the one most used on ordinary items wins."""
+    from collections import Counter, defaultdict
+    d.prefix, d.suffix = {}, {}
+    try:
+        en, kr = repoe("mods", False), repoe("mods", True)
+    except Exception as ex:
+        print(f"Affix names were not available ({ex}); magic item names stay in English.")
+        return
+    votes = {"prefix": defaultdict(Counter), "suffix": defaultdict(Counter)}
+    for mod_id, mod in en.items():
+        kind, name, ko = mod.get("generation_type"), mod.get("name"), (kr.get(mod_id) or {}).get("name")
+        if kind in votes and name and ko and name != ko and "FIX ME" not in name and not name.startswith("["):
+            if kind == "suffix" and not (name.startswith("of ") and ko.startswith("- ")):
+                continue
+            votes[kind][name][ko] += 100 if mod.get("domain") in ITEM_DOMAINS else 1
+    for kind, out in (("prefix", d.prefix), ("suffix", d.suffix)):
+        for name, counts in votes[kind].items():
+            out[name] = counts.most_common(1)[0][0]
+
+
 def write(d: Dictionary) -> Path:
     OUT_DIR.mkdir(exist_ok=True)
     q = lambda s: json.dumps(s, ensure_ascii=False)
@@ -311,12 +337,19 @@ def write(d: Dictionary) -> Path:
                 f.write(block(i))
             more = f",{q(order)},{q(fixed)}" if fixed else f",{q(order)}" if order else ""
             f.write(f"tmpl[{q(k)}]={{{q(v)},{q(mask)}{more}}}" + "\n")
-        f.write("end)();" + "\n" + "return { exact = exact, tmpl = tmpl }" + "\n")
+        f.write("end)();" + "\n" + "local prefix, suffix = {}, {}" + "\n")
+        for name, table in (("prefix", getattr(d, "prefix", {})), ("suffix", getattr(d, "suffix", {}))):
+            f.write("(function()" + "\n")
+            for k, v in table.items():
+                f.write(f"{name}[{q(k)}]={q(v)}" + "\n")
+            f.write("end)();" + "\n")
+        f.write("return { exact = exact, tmpl = tmpl, prefix = prefix, suffix = suffix }" + "\n")
     return out
 
 
 def main() -> None:
     d = build()
+    add_affixes(d)
     out = write(d)
     print(f"{out}: {len(d.exact)} names, {len(d.tmpl)} modifier patterns")
 

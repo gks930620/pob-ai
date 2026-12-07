@@ -10,6 +10,7 @@
 Korean = { on = false, quiet = 0, editing = 0, ready = false }
 
 local exact, tmpl, ui, more = {}, {}, {}, {}
+local affixFirst, affixLast = {}, {} -- official names of item prefixes / suffixes
 local fmtByStart, fmtAny = {}, {} -- message patterns, by first character / starting with a value
 local settingsFile = BRIDGE_DIR .. "/generated/language.txt"
 
@@ -26,15 +27,15 @@ local function addFormat(en, ko)
 		local pat, names, pos, start = { "^" }, {}, 1, nil
 		while pos <= #line do
 			local c = line:sub(pos, pos)
-			local spec = c == "%" and line:match("^%%[%-%+0-9%.]*([sdfi])", pos)
+			local spec = c == "%" and line:match("^%%[%-%+0-9%.]*([sdfig])", pos)
 			if c == "%" and line:sub(pos + 1, pos + 1) == "%" then
 				pat[#pat + 1] = "%%"
 				pos = pos + 2
 			elseif spec then
 				index = index + 1
 				names[#names + 1] = index
-				pat[#pat + 1] = spec == "s" and "(.-)" or spec == "f" and "([%+%-]?[%d%.,]+)" or "([%+%-]?%d+)"
-				pos = pos + #line:match("^%%[%-%+0-9%.]*[sdfi]", pos)
+				pat[#pat + 1] = spec == "s" and "(.-)" or (spec == "f" or spec == "g") and "([%+%-]?[%d%.,]+)" or "([%+%-]?%d+)"
+				pos = pos + #line:match("^%%[%-%+0-9%.]*[sdfig]", pos)
 				if start == nil then start = false end
 			else
 				if start == nil then start = c end
@@ -69,7 +70,10 @@ local function load()
 	local okMore, resMore = pcall(dofile, BRIDGE_DIR .. "/ko_ui_extra.lua") -- settings, calculations, help text
 	local okFmt, resFmt = pcall(dofile, BRIDGE_DIR .. "/ko_ui_fmt.lua") -- messages with inserted values
 	local ok, res = pcall(dofile, BRIDGE_DIR .. "/generated/ko.lua")
-	if ok and res then exact, tmpl = res.exact, res.tmpl end
+	if ok and res then
+		exact, tmpl = res.exact, res.tmpl
+		affixFirst, affixLast = res.prefix or {}, res.suffix or {}
+	end
 	local function numbered(en, ko)
 		local holes = select(2, en:gsub("#", ""))
 		if holes > 0 and holes == select(2, ko:gsub("#", "")) and not tmpl[en] then
@@ -155,6 +159,32 @@ local function known(text)
 	return ui[text] or exact[text] or more[text]
 end
 
+-- Magic item names: "Healthy Coral Ring of the Brute" -> "건강한 산호 반지 - 짐승", the order
+-- the Korean client uses. Only when the base and every affix are official names.
+local function magicName(core)
+	if #core > 90 or not core:find(" ", 1, true) then return nil end
+	local head, tail = core, nil
+	local from = 1
+	while true do
+		local at = core:find(" of ", from, true)
+		if not at then break end
+		local hit = affixLast[core:sub(at + 1)]
+		if hit then head, tail = core:sub(1, at - 1), hit break end
+		from = at + 1
+	end
+	local base = exact[head]
+	if base then return tail and (base .. " " .. tail) or nil end
+	-- a prefix of one to three words in front of the base
+	local at = 0
+	for _ = 1, 3 do
+		at = head:find(" ", at + 1, true)
+		if not at then break end
+		local first, rest = affixFirst[head:sub(1, at - 1)], exact[head:sub(at + 1)]
+		if first and rest then return first .. " " .. rest .. (tail and (" " .. tail) or "") end
+	end
+	return nil
+end
+
 local lookup
 
 -- Messages with inserted values ("Error saving 'x': y")
@@ -215,6 +245,8 @@ lookup = function(core, nested)
 		if not amount then amount, what, share = core:match("^([%+%-][%d,%.]+%%?) (.+)$") end
 		local stat = what and known(what)
 		if stat then return amount .. " " .. stat .. (share or "") end
+		local magic = magicName(core)
+		if magic then return magic end
 		if nested ~= true then
 			return lookupFormat(core, function(value) return lookup(value, true) or value end)
 		end

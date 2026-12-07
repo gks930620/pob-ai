@@ -133,6 +133,24 @@ end
 -- Korean text support has to be in place before PoB builds its screens
 local hangulOk, hangulErr = pcall(dofile, bridgeDir .. "/hangul_text.lua")
 
+-- Our copy of PoB is laid out like its source tree, so PoB runs in "developer mode". That is
+-- wanted (its own updater stays off, ours does the job), but the warning about it is not
+-- meant for the people using this: drop that one notice. The label is hidden further down.
+do
+	local origLoadModule = LoadModule
+	function LoadModule(name, ...)
+		local mod = origLoadModule(name, ...)
+		if name == "Modules/ToastNotification" and type(mod) == "table" and mod.Add then
+			local add = mod.Add
+			function mod:Add(message, ...)
+				if type(message) == "string" and message:find("Developer Mode active", 1, true) then return end
+				return add(self, message, ...)
+			end
+		end
+		return mod
+	end
+end
+
 -- Start PoB exactly as it normally starts, then hook its frame loop ----------
 dofile("Launch.lua")
 if not hangulOk then problem("korean text", hangulErr) end
@@ -140,6 +158,9 @@ if not hangulOk then problem("korean text", hangulErr) end
 local chatPanel, chatTried
 local function loadChatPanel()
 	chatTried = true
+	if main.controls and main.controls.devMode then
+		main.controls.devMode.shown = function() return false end
+	end
 	local ok, res = pcall(dofile, bridgeDir .. "/chat_panel.lua")
 	if ok then
 		chatPanel = res

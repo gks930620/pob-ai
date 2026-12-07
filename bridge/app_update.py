@@ -22,7 +22,7 @@ LATEST = f"https://github.com/{REPO}/releases/latest/download/app_manifest.json"
 RAW = f"https://raw.githubusercontent.com/{REPO}"
 MANIFEST = ROOT / "app_manifest.json"
 # what a release consists of besides bridge/*.py and bridge/*.lua
-TOP = ["VERSION", "start_pob.py", "install.py", "README.md", "실행.bat", "설치.bat", "업데이트.bat", "사용자_문서"]
+TOP = ["VERSION", "사용법.txt", "start_pob.py", "install.py", "README.md", "실행.bat", "설치.bat", "업데이트.bat", "사용자_문서"]
 
 
 def fetch(url: str, timeout: int = 60) -> bytes:

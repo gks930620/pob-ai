@@ -77,6 +77,8 @@ class Agent:
         self.claude = shutil.which("claude")
         self.session = str(uuid.uuid4())
         self.started = False
+        self.proc = None
+        self.errors = None
         cfg = {"mcpServers": {"pob": {"command": sys.executable, "args": ["-X", "utf8", str(SERVER)]}}}
         self.mcp_config = Path(tempfile.gettempdir()) / "pob_bridge_mcp.json"
         self.mcp_config.write_text(json.dumps(cfg), encoding="utf-8")
@@ -101,64 +103,107 @@ class Agent:
                 pass
 
     def reset(self) -> None:
+        self.stop()
         self.session, self.started = str(uuid.uuid4()), False
+        self.warm_up()
+
+    # One Claude Code process stays open for the whole PoB session and takes every question
+    # on its input. Starting it per question cost about 3.5 s each time (program start plus
+    # connecting the pob tools); this way only Claude's own thinking time is left.
+    def warm_up(self) -> bool:
+        """Start the Claude process if it is not running. It waits idle until a question comes."""
+        if not self.claude:
+            return False
+        if self.proc and self.proc.poll() is None:
+            return True
+        cmd = [self.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+               "--mcp-config", str(self.mcp_config), "--strict-mcp-config",
+               "--allowedTools", "mcp__pob",
+               "--append-system-prompt", SYSTEM_PROMPT]
+        cmd += ["--resume", self.session] if self.started else ["--session-id", self.session]
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")}
+        try:
+            self.errors = open(Path(tempfile.gettempdir()) / "pob_bridge_claude_err.txt", "w+", encoding="utf-8", errors="replace")
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors,
+                                         cwd=str(ROOT), env=env, text=True, encoding="utf-8", errors="replace",
+                                         creationflags=0x08000000)  # CREATE_NO_WINDOW
+        except OSError as ex:
+            self.proc = None
+            log(f"claude did not start: {ex}")
+            return False
+        return True
+
+    def stop(self) -> None:
+        proc, self.proc = self.proc, None
+        if not proc:
+            return
+        try:
+            proc.stdin.close()  # Claude Code ends by itself when its input closes
+            proc.wait(timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    def last_error(self) -> str:
+        try:
+            self.errors.seek(0)
+            return self.errors.read()[-400:]
+        except Exception:
+            return ""
 
     def ask(self, prompt: str) -> None:
         if not self.claude:
             self.push("error", "이 PC에서 Claude Code(claude 명령)를 찾지 못했습니다. Claude Code를 설치하고 로그인한 뒤 PoB를 다시 실행해 주세요.")
             self.status(False)
             return
-        cmd = [self.claude, "-p", "--output-format", "stream-json", "--verbose",
-               "--mcp-config", str(self.mcp_config), "--strict-mcp-config",
-               "--allowedTools", "mcp__pob",
-               "--append-system-prompt", SYSTEM_PROMPT]
-        cmd += ["--resume", self.session] if self.started else ["--session-id", self.session]
-        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")}
         log(f"ask: {prompt[:80]!r}")
         self.status(True, "Claude가 생각하는 중")
-        try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    cwd=str(ROOT), env=env, text=True, encoding="utf-8", errors="replace",
-                                    creationflags=0x08000000)  # CREATE_NO_WINDOW
-        except OSError as ex:
-            self.push("error", f"Claude Code를 실행하지 못했습니다: {ex}")
+        if not self.warm_up():
+            self.push("error", "Claude Code를 실행하지 못했습니다.")
             self.status(False)
             return
-        proc.stdin.write(prompt)
-        proc.stdin.close()
-        answered, failed = False, None
-        for line in proc.stdout:
-            line = line.strip()
-            if not line.startswith("{"):
-                continue
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            kind = ev.get("type")
-            if kind == "system" and ev.get("subtype") == "init":
-                self.started = True
-            elif kind == "assistant":
-                for block in ev.get("message", {}).get("content", []):
-                    if block.get("type") == "text" and block.get("text", "").strip():
-                        self.push("claude", block["text"].strip())
+        proc = self.proc
+        answered, failed, finished = False, None, False
+        try:
+            proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
+            for line in proc.stdout:
+                line = line.strip()
+                if not line.startswith("{"):
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                kind = ev.get("type")
+                if kind == "system" and ev.get("subtype") == "init":
+                    self.started = True
+                elif kind == "assistant":
+                    for block in ev.get("message", {}).get("content", []):
+                        if block.get("type") == "text" and block.get("text", "").strip():
+                            self.push("claude", block["text"].strip())
+                            answered = True
+                            self.status(True, "Claude가 생각하는 중")
+                        elif block.get("type") == "tool_use":
+                            name = block.get("name", "").replace("mcp__pob__", "")
+                            self.status(True, f"PoB 계산 중: {name}")
+                elif kind == "result":
+                    self.started = finished = True
+                    if ev.get("is_error"):
+                        failed = str(ev.get("result") or ev.get("subtype") or "알 수 없는 오류")
+                    elif not answered and ev.get("result"):
+                        self.push("claude", str(ev["result"]).strip())
                         answered = True
-                        self.status(True, "Claude가 생각하는 중")
-                    elif block.get("type") == "tool_use":
-                        name = block.get("name", "").replace("mcp__pob__", "")
-                        self.status(True, f"PoB 계산 중: {name}")
-            elif kind == "result":
-                self.started = True
-                if ev.get("is_error"):
-                    failed = str(ev.get("result") or ev.get("subtype") or "알 수 없는 오류")
-                elif not answered and ev.get("result"):
-                    self.push("claude", str(ev["result"]).strip())
-                    answered = True
-        err = proc.stderr.read()
-        code = proc.wait()
-        if failed or (code != 0 and not answered):
-            detail = (failed or err or "").strip()[-400:]
-            log(f"claude failed ({code}): {detail}")
+                    break  # the process stays open for the next question
+        except (OSError, ValueError) as ex:
+            failed = failed or str(ex)
+        if not finished:  # the process ended in the middle: the next question starts a new one
+            self.stop()
+        if failed or not (finished or answered):
+            detail = (failed or self.last_error() or "").strip()[-400:]
+            log(f"claude failed: {detail}")
             hint = "Claude Code에 로그인되어 있는지 확인해 주세요 (터미널에서 claude 실행)." if "login" in detail.lower() or "auth" in detail.lower() else ""
             self.push("error", f"Claude가 답하지 못했습니다. {hint}\n{detail}".strip())
         self.status(False)
@@ -186,11 +231,14 @@ class Agent:
             except LuaError:
                 continue
             state["panel"] = r if r.get("open") else None
+            if r.get("open"):
+                self.warm_up()  # ready by the time the first question is typed
             if r.get("reset"):
                 self.reset()
             for prompt in r.get("prompts") or []:
                 self.ask(prompt)
         state["done"] = True
+        self.stop()
         log("PoB closed; agent exiting")
 
 

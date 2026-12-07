@@ -11,6 +11,8 @@ Claude가 Path of Building(PoE1)의 실제 계산 엔진을 돌려서 빌드를 
 2. 압축을 원하는 곳에 풉니다.
 3. 폴더 안의 `실행.bat`을 더블클릭합니다.
 
+처음 쓰는 사람을 위한 안내(Claude Code 설치·로그인 포함)는 ZIP 안의 [사용법.txt](사용법.txt)에 있습니다.
+
 ZIP 하나에 Path of Building과 실행에 필요한 것이 모두 들어 있어 Python, Git, PoB를 따로 설치하지 않습니다. 처음 실행할 때 한글 사전을 만드느라 잠깐 기다리고(인터넷 필요), 바탕화면에 `Path of Building (Claude)` 아이콘이 생깁니다. 다음부터는 그 아이콘으로 켭니다.
 
 필요한 것: Windows 10/11 (64비트), 디스크 약 1GB, 그리고 PoB 창 안의 Claude 입력창을 쓰려면 Claude 구독과 [Claude Code](https://claude.com/claude-code) 설치·로그인.

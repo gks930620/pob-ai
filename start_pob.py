@@ -62,14 +62,17 @@ def prepare() -> None:
 def first_run_icon() -> None:
     """Put the icon on the desktop the first time, so the folder never has to be opened again."""
     done = ROOT / "bridge" / "generated" / "icon_made"
-    if done.exists():
-        return
+    try:  # made for this folder already? (moving the folder makes the old icon point nowhere)
+        if done.read_text(encoding="utf-8").strip() == str(ROOT):
+            return
+    except OSError:
+        pass
     try:
         sys.path.insert(0, str(ROOT))
         import install
         install.create_shortcut()
         done.parent.mkdir(exist_ok=True)
-        done.write_text("1", encoding="utf-8")
+        done.write_text(str(ROOT), encoding="utf-8")
     except Exception:
         pass  # only a convenience
 
