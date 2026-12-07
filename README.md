@@ -7,7 +7,7 @@ Claude가 Path of Building(PoE1)의 실제 계산 엔진을 돌려서 빌드를 
 
 ## 설치 (일반 사용자)
 
-1. [Releases](https://github.com/gks930620/pob-ai/releases)에서 `PoB-Claude-x.xx.x.zip`을 받습니다.
+1. [PoB-Claude.zip](https://github.com/gks930620/pob-ai/releases/latest/download/PoB-Claude.zip)을 받습니다. (항상 최신 버전)
 2. 압축을 원하는 곳에 풉니다.
 3. 폴더 안의 `실행.bat`을 더블클릭합니다.
 
@@ -15,9 +15,9 @@ ZIP 하나에 Path of Building과 실행에 필요한 것이 모두 들어 있�
 
 필요한 것: Windows 10/11 (64비트), 디스크 약 1GB, 그리고 PoB 창 안의 Claude 입력창을 쓰려면 Claude 구독과 [Claude Code](https://claude.com/claude-code) 설치·로그인.
 
-### 새 리그 / PoB 업데이트
+### 업데이트
 
-ZIP을 다시 받지 않습니다. 새 PoB 버전이 나오면 실행할 때 "업데이트할까요?"라고 묻고, 바뀐 파일만 내려받습니다(공식 PoB의 업데이트와 같은 방식). 직접 하려면 PoB 창을 닫고 `업데이트.bat`을 더블클릭합니다.
+ZIP을 다시 받지 않습니다. 새 PoB 버전(새 리그)이나 이 프로그램의 새 버전이 나오면 실행할 때 "업데이트할까요?"라고 묻고, 바뀐 파일만 내려받습니다(공식 PoB의 업데이트와 같은 방식). 직접 하려면 PoB 창을 닫고 `업데이트.bat`을 더블클릭합니다.
 
 ### Claude Code / Claude Desktop 창에서도 쓰려면
 
@@ -33,7 +33,7 @@ cd pob-ai
 python install.py
 ```
 
-`install.py`는 PoB 소스를 `pob/`에 내려받고, 테스트 빌드로 엔진을 확인하고, Claude Code에 `pob` 도구를 등록하고, 바탕화면 아이콘을 만듭니다. 배포용 ZIP은 `python make_release.py`로 만듭니다(`dist/`에 생성).
+`install.py`는 PoB 소스를 `pob/`에 내려받고, 테스트 빌드로 엔진을 확인하고, Claude Code에 `pob` 도구를 등록하고, 바탕화면 아이콘을 만듭니다. 배포는 `VERSION` 파일의 숫자를 올리고 같은 이름의 태그(`v1.0.1` 등)를 push하면 GitHub이 ZIP을 만들어 Releases에 올립니다(`.github/workflows/release.yml`). 직접 만들어 보려면 `python make_release.py`(`dist/`에 생성).
 
 ## 사용
 

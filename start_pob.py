@@ -74,6 +74,34 @@ def first_run_icon() -> None:
         pass  # only a convenience
 
 
+def offer_app_update(seen: dict) -> bool:
+    """Offer the newest release of our own files (not PoB). True when files were replaced.
+    Copies installed from the zip only; a git checkout is left to git."""
+    try:
+        import app_update
+        import progress_win
+        if app_update.is_dev():
+            return False
+        new = app_update.latest(6)
+    except Exception:
+        return False  # offline, or no release published yet
+    have = app_update.local_version()
+    if new["version"] == have or seen.get("skipped_app") == new["version"]:
+        return False
+    if not progress_win.ask(TITLE, f"PoB + Claude 새 버전이 나왔습니다.\n\n현재 {have or '?'}  →  새 버전 {new['version']}\n\n"
+                                   "지금 업데이트할까요? 바뀐 파일만 내려받습니다."):
+        seen["skipped_app"] = new["version"]  # 업데이트.bat does it any time
+        return False
+    try:
+        progress_win.run(TITLE, "PoB + Claude 업데이트 중", "바뀐 파일을 확인하고 있습니다.",
+                         lambda say: app_update.update(new, lambda d, t, n: say(f"{d} / {t} 파일\n{n[-48:]}")))
+    except Exception as ex:
+        progress_win.tell(TITLE, f"업데이트하지 못했습니다. 기존 버전으로 계속합니다.\n\n{ex}", error=True)
+        return False
+    (ROOT / "bridge" / "generated" / "ko.lua").unlink(missing_ok=True)  # the dictionary builder may have changed
+    return True
+
+
 def offer_update() -> None:
     """Once a day, see whether Path of Building has a newer release (a new league usually
     brings one) and offer to fetch the files that changed. Never blocks the start."""
@@ -87,6 +115,10 @@ def offer_update() -> None:
         seen = {}
     if seen.get("checked") == today:
         return
+    if offer_app_update(seen):
+        # our own files changed under the running program: start again with the new ones
+        subprocess.Popen([sys.executable, "-X", "utf8", str(Path(__file__).resolve())], cwd=str(ROOT))
+        raise SystemExit(0)
     try:
         import pob_update
         import progress_win

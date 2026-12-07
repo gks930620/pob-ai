@@ -51,6 +51,27 @@ def get_pob() -> None:
     print("[ok] PoB downloaded")
 
 
+def update_app() -> None:
+    """Bring our own files (bridge, Korean tables, starters) to the newest release.
+    A problem here is only reported: the PoB update below is still worth doing."""
+    sys.path.insert(0, str(ROOT / "bridge"))
+    import app_update
+    if app_update.is_dev():
+        print("[ok] Git checkout: our own files are updated with git, not here")
+        return
+    try:
+        new = app_update.latest()
+        if new["version"] == app_update.local_version():
+            print(f"[ok] PoB + Claude is already the newest release ({new['version']})")
+            return
+        result = app_update.update(new, lambda d, t, n: print(f"     {d}/{t} {n[:70]}") if n else None)
+    except Exception as ex:
+        print(f"[!] Could not update PoB + Claude itself: {ex}")
+        return
+    (ROOT / "bridge" / "generated" / "ko.lua").unlink(missing_ok=True)
+    print(f"[ok] PoB + Claude is now {result['version']} ({result['files']} files changed)")
+
+
 def update_pob() -> None:
     """Move the PoB copy to the newest release so it knows the current league. Only files
     that changed are downloaded (no git needed). Saved builds (pob/src/Builds) are not touched."""
@@ -160,6 +181,7 @@ def main() -> None:
     check_environment()
     get_pob()
     if "--update" in args:
+        update_app()
         update_pob()
     self_test()
     if "--no-register" not in args:

@@ -1,6 +1,8 @@
 """Build the all-in-one download: our bridge + Path of Building + a private Python.
 
-    python make_release.py            -> dist/PoB-Claude-<pob version>.zip
+    python make_release.py            -> dist/PoB-Claude.zip and dist/app_manifest.json
+
+GitHub builds and publishes it when a tag "v<VERSION>" is pushed (.github/workflows/release.yml).
 
 Someone who gets that zip needs neither Python nor git: unzip, double-click 실행.bat.
 Path of Building is MIT licensed (its LICENSE.md travels inside pob/). The Python
@@ -8,7 +10,9 @@ part is python.org's "embeddable package", fetched once into dist/cache.
 """
 from __future__ import annotations
 
+import json
 import shutil
+import subprocess
 import sys
 import urllib.request
 import zipfile
@@ -19,10 +23,10 @@ DIST = ROOT / "dist"
 NAME = "PoB-Claude"
 PYTHON_VERSION = "3.12.10"
 PYTHON_URL = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip"
-OURS = ["start_pob.py", "install.py", "README.md", "실행.bat", "설치.bat", "업데이트.bat", "사용자_문서"]
 TEST_BUILD = "spec/TestBuilds/3.13/Dual Wield Cospris CoC.xml"  # install.py's self-test
 
 sys.path.insert(0, str(ROOT / "bridge"))
+import app_update  # noqa: E402
 import pob_update  # noqa: E402
 
 
@@ -37,18 +41,22 @@ def main() -> None:
     stage.mkdir(parents=True)
 
     # 1. our own files
-    for name in OURS:
-        src = ROOT / name
-        if src.is_dir():
-            shutil.copytree(src, stage / name)
-        else:
-            copy(src, stage / name)
-    for f in sorted((ROOT / "bridge").iterdir()):
-        if f.suffix in (".py", ".lua"):
-            copy(f, stage / "bridge" / f.name)
+    ours = app_update.build_manifest(ROOT)
+    if "--tag" in sys.argv and sys.argv[sys.argv.index("--tag") + 1] != ours["tag"]:
+        sys.exit(f"The tag does not match the VERSION file ({ours['version']}). Tag it {ours['tag']}.")
+    for rel in ours["files"]:
+        copy(ROOT / rel, stage / rel)
+    listing = json.dumps(ours, ensure_ascii=False, indent=1)
+    (stage / "app_manifest.json").write_bytes(listing.encode("utf-8"))
+    (DIST / "app_manifest.json").write_bytes(listing.encode("utf-8"))
 
     # 2. Path of Building: exactly the files of its release list, so the updater sees a clean copy
     pob = ROOT / "pob"
+    if not pob.exists():  # a fresh checkout (the GitHub build): take PoB's newest release
+        tag = pob_update.latest_tag()
+        print("fetching Path of Building", tag)
+        subprocess.run(["git", "clone", "--depth", "1", "--branch", tag,
+                        f"https://github.com/{pob_update.REPO}.git", str(pob)], check=True)
     manifest = (pob / "manifest.xml").read_text(encoding="utf-8")
     wanted = pob_update.entries(manifest)
     bad = [rel for rel, sha in wanted if not pob_update.same_on_disk(pob / rel, sha)]
@@ -73,7 +81,7 @@ def main() -> None:
 
     # 4. zip it
     version = pob_update.local_version()
-    out = DIST / f"{NAME}-{version}.zip"
+    out = DIST / f"{NAME}.zip"
     out.unlink(missing_ok=True)
     files = [f for f in stage.rglob("*") if f.is_file()]
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
@@ -81,7 +89,7 @@ def main() -> None:
             z.write(f, Path(NAME) / f.relative_to(stage))
             if i % 300 == 0:
                 print(f"  zipping {i}/{len(files)}")
-    print(f"{out}  {out.stat().st_size / 1e6:.0f} MB, {len(files)} files, PoB {version}")
+    print(f"{out}  {out.stat().st_size / 1e6:.0f} MB, {len(files)} files, ours {ours['version']}, PoB {version}")
 
 
 if __name__ == "__main__":

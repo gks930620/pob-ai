@@ -1,0 +1,31 @@
+# Pushing a tag "v<VERSION>" builds the all-in-one zip and publishes it as a release.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the zip
+        run: python -X utf8 make_release.py --tag "${{ github.ref_name }}"
+      - name: Try the zip the way a user would get it
+        shell: pwsh
+        run: |
+          Expand-Archive -Path dist/PoB-Claude.zip -DestinationPath try
+          cd try/PoB-Claude
+          ./python/python.exe -X utf8 install.py --no-register --no-shortcut
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "${{ github.ref_name }}" dist/PoB-Claude.zip dist/app_manifest.json
+          --title "PoB + Claude ${{ github.ref_name }}" --notes-file .github/release_notes.md
