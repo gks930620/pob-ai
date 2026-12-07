@@ -23,7 +23,7 @@ RAW = f"https://raw.githubusercontent.com/{REPO}"
 AGENT = "pob-bridge updater"
 FOLDER = {"default": "", "runtime": "runtime/", "program": "src/", "tree": "src/"}
 # needed by the bridge but not part of PoB's release list
-EXTRA = ["src/HeadlessWrapper.lua"]
+EXTRA = ["src/HeadlessWrapper.lua", "src/_SimpleGraphic.def.lua"]
 FILE = re.compile(r'<File\s+name="([^"]+)"\s+part="([^"]+)"(?:\s+runtime="([^"]+)")?\s+sha1="([0-9a-f]{40})"')
 
 
