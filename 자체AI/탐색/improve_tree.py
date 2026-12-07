@@ -34,8 +34,9 @@ def improve(engine: PobEngine, xml: Path, goal: str, rounds: int, log, rank: str
         engine.call("set_config", key, True)
     main = json.loads(engine.run("return search.pick_main()"))
     start = json.loads(engine.run("return search.state()"))
-    if start["dps"] <= 0 or start["ehp"] <= 0:
-        print(f"{rank}: 계산할 딜이 없어 건너뜀")
+    worn = [i for i in engine.call("items") if "Swap" not in i["slot"] and "Flask" not in i["slot"]]
+    if start["dps"] <= 0 or start["ehp"] <= 0 or main["skill"] in (None, "Default Attack") or len(worn) < 8:
+        print(f"{rank}: 장비를 벗겨 두었거나 계산할 스킬이 없어 건너뜀")
         return None
     w = GOALS[goal]
     print(f"\n[{rank}] {main['skill']}  딜 {start['dps']:,.0f} / 생존력 {start['ehp']:,.0f} / 포인트 {start['points']}")

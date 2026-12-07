@@ -79,14 +79,20 @@ local function removable(maxPoints)
 		if plain(node) and node.depends and #node.depends <= maxPoints then
 			local set, points, ok, names = {}, 0, true, {}
 			for _, d in ipairs(node.depends) do
-				if not plain(d) then ok = false break end
+				-- keystones define the build; they are neither removed nor added
+				if not plain(d) or d.type == "Keystone" then ok = false break end
 				set[d] = true
 				if d.type ~= "Mastery" then points = points + 1 end
 				if d.type == "Notable" or d.type == "Keystone" then names[#names + 1] = d.dn end
 			end
 			if ok and points > 0 then
 				local o = calc({ removeNodes = set }, false)
-				list[#list + 1] = { node = node, points = points, loss = (s0 - score(o)) / points, names = names }
+				local loss = s0 - score(o)
+				-- A notable whose removal changes nothing is one the calculator cannot see (leech, extra
+				-- projectiles, utility). A top player took it for a reason, so it is not free to remove.
+				if not (#names > 0 and math.abs(loss) < s0 * 1e-6) then
+					list[#list + 1] = { node = node, points = points, loss = loss / points, names = names }
+				end
 			end
 		end
 	end
@@ -104,7 +110,7 @@ local function spend(points, skip)
 		for _, node in pairs(build.spec.nodes) do
 			if not node.alloc and plain(node) and node.type ~= "Mastery" and node.path and node.pathDist
 				and node.pathDist <= points and not skip[node.id]
-				and (node.type == "Notable" or node.type == "Keystone" or node.pathDist == 1) then
+				and (node.type == "Notable" or (node.type == "Normal" and node.pathDist == 1)) then
 				local add = {}
 				for _, p in ipairs(node.path) do add[p] = true end
 				local o = calc({ addNodes = add }, false)
