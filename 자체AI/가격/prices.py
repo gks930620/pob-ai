@@ -4,7 +4,8 @@
     python 자체AI/가격/prices.py builds   [--league Covens] [--realm kakao]   cost of each build + report
 
 Step 1 asks the trade site, for each unique item the collected builds wear, how many are listed
-online and what the cheapest ten ask. Step 2 adds up those prices per build and sorts builds into
+and what the cheapest ten ask. Listings of sellers who are offline count too: on the Korean
+server only a few sellers are online at any moment (Dying Sun: 2 online, over 1,000 listed). Step 2 adds up those prices per build and sorts builds into
 budget groups. Rare items are not priced yet: their price depends on the exact modifiers.
 
 Writes data/<league>/가격/uniques_<realm>.json and data/<league>/가격/가격_<realm>.md.
@@ -96,17 +97,19 @@ def price_uniques(league: str, realm: str) -> None:
     rates(realm, market)
     table["_rates"] = {"time": time.time(), **TO_CHAOS}
     names = unique_names(builds(league))
-    todo = [n for n in names if time.time() - (table.get(n) or {}).get("time", 0) > FRESH]
+    todo = [n for n in names if time.time() - (table.get(n) or {}).get("time", 0) > FRESH
+            or (table.get(n) or {}).get("status") != "any"]
     print(f"{len(names)} uniques, {len(todo)} to ask", flush=True)
     for k, name in enumerate(todo, 1):
         try:
-            r = trade.price(name=name, realm=realm, league=market, limit=10)
+            r = trade.price(name=name, realm=realm, league=market, limit=10, online=False)
         except trade.TradeError as ex:
             table[name] = {"time": time.time(), "error": str(ex)[:120]}
             continue
         chaos = sorted(p["price"] * TO_CHAOS[p["currency"]] for p in r["cheapest"]
                        if p.get("price") and p.get("currency") in TO_CHAOS)
-        table[name] = {"time": time.time(), "listed": r["totalListings"], "chaos": [round(c, 1) for c in chaos]}
+        table[name] = {"time": time.time(), "status": "any", "listed": r["totalListings"],
+                       "chaos": [round(c, 1) for c in chaos]}
         if k % 10 == 0 or k == len(todo):
             path.write_text(json.dumps(table, ensure_ascii=False), encoding="utf-8")
             print(f"  {k} / {len(todo)}", flush=True)
@@ -144,7 +147,7 @@ def price_builds(league: str, realm: str) -> None:
     rows = []
     for r in builds(league):
         worn = [i for i in r["items"] if i.get("slot") and "Swap" not in i["slot"]]
-        if len(worn) < 8:
+        if len(worn) < 8 or r["info"].get("mainSkill") in (None, "Default Attack"):
             continue
         total, varies, missing, rare = 0.0, [], [], 0
         for i in worn:
@@ -176,7 +179,7 @@ def price_builds(league: str, realm: str) -> None:
         lines.append(f"| {r['rank']} | {r['skill']} | {r['asc']} | {r['chaos'] / divine:,.1f} | {', '.join(r['varies']) or '-'} |")
     names = [(n, e) for n, e in table.items() if not n.startswith("_")]
     scarce = sorted((e.get("listed", 0), n) for n, e in names if "listed" in e and e["listed"] < 5)
-    lines += ["", "## 구하기 어려운 고유 아이템 (온라인 매물 5개 미만)", ""]
+    lines += ["", "## 구하기 어려운 고유 아이템 (등록된 매물 5개 미만, 접속 안 한 판매자 포함)", ""]
     lines += [f"- {n}: {k}개" for k, n in scarce] or ["- 없음"]
     lines += ["", "주의: 거래소 가격은 판매자가 부른 값이지 실제 거래된 값이 아닙니다. "
               "'옵션 따라 값이 다른 것'은 가장 싼 쪽 값이라 실제 빌드에 들어간 것은 훨씬 비쌀 수 있습니다."]
