@@ -3,6 +3,7 @@
     python 자체AI/탐색/improve_tree.py --rank 12                one build
     python 자체AI/탐색/improve_tree.py --limit 5                 the first five usable builds
     python 자체AI/탐색/improve_tree.py --limit 5 --model         let the trained model advise
+    python 자체AI/탐색/improve_tree.py --limit 5 --model --gems  also swap support gems of the main skill
     options: --goal balance|dps|tank   --rounds 15   --league Covens   --held-out
 
 Each round takes out the points that matter least, spends them again on whatever raises the
@@ -34,7 +35,28 @@ def held_out(rank: str) -> bool:
     return zlib.crc32(rank.encode()) % 5 == 0
 
 
-def improve(engine: PobEngine, xml: Path, goal: str, rounds: int, log, rank: str, advisor=None) -> dict | None:
+def gem_taste(league: str) -> dict[str, dict[str, float]]:
+    """For each main skill: the share of its players who link each support gem to it (plain counting)."""
+    path = DATA / league / "summary.jsonl"
+    users: dict[str, int] = {}
+    count: dict[str, dict[str, int]] = {}
+    for line in path.open(encoding="utf-8"):
+        r = json.loads(line)
+        skill = (r.get("info") or {}).get("mainSkill")
+        for g in r.get("skills") or []:
+            names = {x["name"] for x in g["gems"]}
+            if skill and any(x["name"] == skill or skill.startswith(x["name"]) for x in g["gems"] if not x.get("support")):
+                users[skill] = users.get(skill, 0) + 1
+                c = count.setdefault(skill, {})
+                for x in g["gems"]:
+                    if x.get("support"):
+                        c[x["name"]] = c.get(x["name"], 0) + 1
+                break
+    return {k: {g: n / users[k] - 0.5 for g, n in c.items()} for k, c in count.items() if users[k] >= 3}
+
+
+def improve(engine: PobEngine, xml: Path, goal: str, rounds: int, log, rank: str, advisor=None,
+            gems: dict | None = None) -> dict | None:
     engine.load_xml(xml.read_text(encoding="utf-8"), xml.stem)
     # a freshly imported character has no charges switched on, which makes charge nodes look worthless
     for key in ("usePowerCharges", "useFrenzyCharges", "useEnduranceCharges"):
@@ -59,6 +81,20 @@ def improve(engine: PobEngine, xml: Path, goal: str, rounds: int, log, rank: str
               f"{', '.join(r['added'])}  점수 +{r['gainPct']:.1f}%"
               + (f" (PoB {r['pobPct']:+.1f}%, 선호도 {r['tasteChange']:+.2f})" if "pobPct" in r else ""))
         log.write(json.dumps({"rank": rank, "skill": main["skill"], "goal": goal, "round": n, **r}, ensure_ascii=False) + "\n")
+    if gems is not None:
+        taste = gems.get(main["skill"])
+        arg = json.dumps(json.dumps(taste)) if taste else "nil"
+        engine.run("search.gemTaste = nil")
+        if not taste:
+            print("  젬: 이 스킬을 쓰는 상위 유저가 3명 미만이라 젬은 건드리지 않음")
+        for n in range(1, 5 if taste else 1):
+            r = json.loads(engine.run(f"return search.gem_round({w[0]}, {w[1]}, {arg}, 10)"))
+            arg = "nil"
+            if not r.get("improved"):
+                print(f"  젬 {n}번째: 더 나은 보조 젬을 찾지 못해 멈춤")
+                break
+            print(f"  젬 {n}번째: {r['removed'][0]} → {r['added'][0]}  점수 +{r['gainPct']:.1f}% (PoB {r['pobPct']:+.1f}%)")
+            log.write(json.dumps({"rank": rank, "skill": main["skill"], "goal": goal, "gem": n, **r}, ensure_ascii=False) + "\n")
     end = json.loads(engine.run("return search.state()"))
     calcs = int(engine.run("return search.take_calcs()"))
     print(f"  결과: 딜 {start['dps']:,.0f} → {end['dps']:,.0f} ({100 * (end['dps'] / start['dps'] - 1):+.1f}%), "
@@ -67,7 +103,8 @@ def improve(engine: PobEngine, xml: Path, goal: str, rounds: int, log, rank: str
     return {"rank": rank, "skill": main["skill"], "start": start, "end": end, "calcs": calcs}
 
 
-def main(league: str, rank: int | None, limit: int, goal: str, rounds: int, model: bool, only_held_out: bool) -> None:
+def main(league: str, rank: int | None, limit: int, goal: str, rounds: int, model: bool, only_held_out: bool,
+         gems: bool = False) -> None:
     folder = DATA / league
     out = folder / ("탐색_모델" if model else "탐색")
     out.mkdir(parents=True, exist_ok=True)
@@ -82,6 +119,7 @@ def main(league: str, rank: int | None, limit: int, goal: str, rounds: int, mode
         from advisor import Advisor
         advisor = Advisor(folder / "학습" / "model.pt")
     results = []
+    taste_by_skill = gem_taste(league) if gems else None
     engine = PobEngine()
     engine.run((HERE / "search.lua").read_text(encoding="utf-8"), name="search.lua")
     done, began = 0, time.time()
@@ -90,7 +128,7 @@ def main(league: str, rank: int | None, limit: int, goal: str, rounds: int, mode
             if done >= limit:
                 break
             try:
-                res = improve(engine, f, goal, rounds, log, f.stem, advisor)
+                res = improve(engine, f, goal, rounds, log, f.stem, advisor, taste_by_skill)
             except Exception as ex:  # one odd build must not stop the rest
                 print(f"{f.stem}: {str(ex)[:150]}")
                 continue
@@ -112,5 +150,6 @@ if __name__ == "__main__":
     p.add_argument("--rounds", type=int, default=15)
     p.add_argument("--model", action="store_true", help="let the trained model say what to keep and what to try")
     p.add_argument("--held-out", action="store_true", help="only builds the model was not trained on")
+    p.add_argument("--gems", action="store_true", help="after the tree, also try other support gems on the main skill")
     a = p.parse_args()
-    main(a.league, a.rank, a.limit, a.goal, a.rounds, a.model, a.held_out)
+    main(a.league, a.rank, a.limit, a.goal, a.rounds, a.model, a.held_out, a.gems)

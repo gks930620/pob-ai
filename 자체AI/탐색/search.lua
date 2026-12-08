@@ -200,7 +200,8 @@ function search.round(dpsWeight, ehpWeight, maxPoints, tries)
 		local s1 = score(after)
 		local felt = s1 * liking(liked - cand.taste)   -- the PoB score with the taste bonus
 		-- never end up with more points than before (re-pathing can make a pick cost more than it said)
-		if felt > s0 * 1.001 and problems(after) <= p0 and #picked > 0 and build.spec:CountAllocNodes() <= usedBefore then
+		-- taste protects what players value, but a change is only made when PoB's own score does not fall
+		if felt > s0 * 1.001 and s1 >= s0 and problems(after) <= p0 and #picked > 0 and build.spec:CountAllocNodes() <= usedBefore then
 			build.spec:AddUndoState()
 			return dkjson.encode({ improved = true, removed = cand.names, points = cand.points, added = picked,
 				gainPct = (felt / s0 - 1) * 100, pobPct = (s1 / s0 - 1) * 100, tasteChange = liked - cand.taste,
@@ -352,4 +353,106 @@ function search.take_calcs()
 	local n = search.calcs or 0
 	search.calcs = 0
 	return tostring(n)
+end
+
+-- ---------------------------------------------------------------------------
+-- Support gems of the main skill: try other supports, keep a swap when the score rises.
+-- ---------------------------------------------------------------------------
+local PRICEY = { "^Awakened ", "^Enlighten", "^Empower", "^Enhance" }  -- left out until prices are in
+-- supports that change how the skill is played (placed, thrown, triggered), not how strong it is
+local PLAYSTYLE = { "Mine", "Trap", "Totem", "Trigger", "Ballista", "Brand" }
+local PLAYSTYLE_NAMES = { "^Cast ", "Spellslinger", "^Barrage", "^Unleash", "^Arcanist", "Kinetic Instability" }
+
+local function fullCalc()
+	local ok, out = pcall(function() return build.calcsTab.calcs.getMiscCalculator(build)({}, false) end)
+	search.calcs = (search.calcs or 0) + 1
+	return ok and out or nil
+end
+
+local function gemTaste(list)
+	local t = 0
+	if not search.gemTaste then return 0 end
+	for _, g in ipairs(list) do
+		if g.enabled ~= false then t = t + (search.gemTaste[g.nameSpec] or -0.5) end
+	end
+	return t
+end
+-- players' choice of supports is a strong signal, so it weighs more than for passives
+local function gemLiking(t) return math.exp((search.gemBeta or 1.0) * t) end
+
+local function allowed(g)
+	for _, pat in ipairs(PRICEY) do if g.name:find(pat) then return false end end
+	for _, pat in ipairs(PLAYSTYLE_NAMES) do if g.name:find(pat) then return false end end
+	local tags = g.tagString or ""
+	for _, t in ipairs(PLAYSTYLE) do if tags:find(t) then return false end end
+	-- with players' choices known, only supports at least 1 in 20 of them link to this skill
+	if search.gemTaste and (search.gemTaste[g.name] or -0.5) < -0.45 then return false end
+	return true
+end
+
+local function newGem(g, level, quality)
+	return { nameSpec = g.name, gemId = g.id, skillId = g.grantedEffectId, level = level or g.naturalMaxLevel or 20,
+		quality = quality or 20, enabled = true, enableGlobal1 = true, enableGlobal2 = true, count = 1 }
+end
+
+function search.gem_round(dpsWeight, ehpWeight, tasteJson, top)
+	W.dps, W.ehp = dpsWeight or 1, ehpWeight or 1
+	if tasteJson then search.gemTaste = dkjson.decode(tasteJson) end
+	top = top or 10
+	local group = build.skillsTab.socketGroupList[build.mainSocketGroup]
+	if not group then return dkjson.encode({ error = "no main group" }) end
+	local saved = group.gemList
+	local function try(list)
+		group.gemList = list
+		build.skillsTab:ProcessSocketGroup(group)
+		local o = fullCalc()
+		if not o then return nil, nil end
+		return score(o) * gemLiking(gemTaste(list)), o
+	end
+	local base = fullCalc()
+	local s0, p0 = score(base) * gemLiking(gemTaste(saved)), problems(base)
+	local pob0 = score(base)
+	local present = {}
+	for _, g in ipairs(saved) do present[g.nameSpec] = true end
+	-- 1. every support added on its own, to find the few worth trying in a real slot
+	local ranked = {}
+	for _, g in pairs(build.data.gems) do
+		local ge = g.grantedEffect
+		if ge and ge.support and not ge.hideFromGemList and not present[g.name] and allowed(g) then
+			local list = {}
+			for i, x in ipairs(saved) do list[i] = x end
+			list[#list + 1] = newGem(g)
+			local s = try(list)
+			if s and s > s0 then ranked[#ranked + 1] = { g = g, s = s } end
+		end
+	end
+	table.sort(ranked, function(a, b) return a.s > b.s end)
+	-- 2. put each of the best few in the place of each support the skill has now
+	local best, bestS, bestOut, bestAt
+	for i, old in ipairs(saved) do
+		local ge = old.gemData and old.gemData.grantedEffect
+		if ge and ge.support and old.enabled ~= false then
+			for k = 1, math.min(top, #ranked) do
+				local list = {}
+				for j, x in ipairs(saved) do list[j] = x end
+				list[i] = newGem(ranked[k].g, nil, old.quality)
+				local s, o = try(list)
+				if s and o and problems(o) <= p0 and score(o) > pob0 * 1.001 and (not bestS or s > bestS) then
+					best, bestS, bestOut, bestAt = list, s, o, i
+				end
+			end
+		end
+	end
+	if best and bestS > s0 * 1.001 then
+		local was = saved[bestAt].nameSpec
+		group.gemList = best
+		build.skillsTab:ProcessSocketGroup(group)
+		recalc()
+		return dkjson.encode({ improved = true, removed = { was }, added = { best[bestAt].nameSpec }, points = 0,
+			gainPct = (bestS / s0 - 1) * 100, pobPct = (score(bestOut) / pob0 - 1) * 100, dps = dpsOf(bestOut), ehp = ehpOf(bestOut) })
+	end
+	group.gemList = saved
+	build.skillsTab:ProcessSocketGroup(group)
+	recalc()
+	return dkjson.encode({ improved = false, tried = #ranked })
 end
