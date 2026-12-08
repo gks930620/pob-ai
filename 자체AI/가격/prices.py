@@ -1,6 +1,7 @@
 """Prices from the official trade site, so builds can be judged by what they cost.
 
     python 자체AI/가격/prices.py uniques  [--league Covens] [--realm kakao]   price every unique the builds use
+    python 자체AI/가격/prices.py rares    [--limit 50]                        price rare armour and jewellery
     python 자체AI/가격/prices.py builds   [--league Covens] [--realm kakao]   cost of each build + report
 
 Step 1 asks the trade site, for each unique item the collected builds wear, how many are listed
@@ -17,6 +18,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+import urllib.parse
 import statistics
 import sys
 import time
@@ -144,6 +147,9 @@ def price_builds(league: str, realm: str) -> None:
     out = DATA / league / "가격"
     table = json.loads((out / f"uniques_{realm}.json").read_text(encoding="utf-8"))
     divine = table["_rates"].get("divine") or 150
+    rare_path = out / f"rares_{realm}.json"
+    rare_table = json.loads(rare_path.read_text(encoding="utf-8")) if rare_path.exists() else {}
+    rare_builds = {int(k): v for k, v in rare_table.get("_builds", {}).items()}
     rows = []
     for r in builds(league):
         worn = [i for i in r["items"] if i.get("slot") and "Swap" not in i["slot"]]
@@ -162,21 +168,34 @@ def price_builds(league: str, realm: str) -> None:
                     varies.append(n)
             elif i.get("rarity") == "RARE":
                 rare += 1
+        rare_total, rare_priced = 0.0, None
+        if r["rank"] in rare_builds:
+            rare_priced = 0
+            for x in rare_builds[r["rank"]]:
+                p, _ = typical(rare_table.get(x["sig"]))
+                if p is not None:
+                    rare_total += p
+                    rare_priced += 1
+        total_all = total + rare_total
         rows.append({"rank": r["rank"], "skill": r["info"].get("mainSkill"), "asc": r["tree"].get("ascendancy") or r["class"],
-                     "chaos": round(total), "group": budget(total, divine), "varies": varies, "missing": missing, "rare": rare})
+                     "chaos": round(total_all), "unique_chaos": round(total), "rare_chaos": round(rare_total),
+                     "rare_priced": rare_priced, "group": budget(total_all, divine), "varies": varies, "missing": missing, "rare": rare})
     (out / f"builds_{realm}.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
 
     lines = [f"# 빌드 가격 ({'한국 서버' if realm == 'kakao' else '글로벌 서버'} 거래소 기준)", "",
-             f"1 디바인 = {divine:g} 카오스. 고유 아이템만 더한 값입니다. 희귀 아이템 값은 아직 포함하지 않았습니다.", ""]
+             f"1 디바인 = {divine:g} 카오스. 고유 아이템 값에, 어림한 희귀 방어구·장신구 값을 더했습니다. "
+             "희귀 무기와 주얼, 젬 값은 아직 들어 있지 않습니다.", ""]
     groups: dict[str, list] = {}
     for r in rows:
         groups.setdefault(r["group"], []).append(r)
     lines += ["## 자본별 빌드 수", "", "| 구분 | 빌드 수 |", "|---|---|"]
     for g in ("저자본 (5 디바인 미만)", "중자본 (5~30 디바인)", "고자본 (30~150 디바인)", "초고자본 (150 디바인 이상)"):
         lines.append(f"| {g} | {len(groups.get(g, []))} |")
-    lines += ["", "## 빌드별", "", "| 순위 | 주 스킬 | 전직 | 고유 아이템 합계 (디바인) | 옵션 따라 값이 다른 것 |", "|---|---|---|---|---|"]
+    lines += ["", "## 빌드별 (디바인)", "", "| 순위 | 주 스킬 | 전직 | 합계 | 고유 | 희귀 | 옵션 따라 값이 다른 것 |", "|---|---|---|---|---|---|---|"]
     for r in sorted(rows, key=lambda r: r["chaos"]):
-        lines.append(f"| {r['rank']} | {r['skill']} | {r['asc']} | {r['chaos'] / divine:,.1f} | {', '.join(r['varies']) or '-'} |")
+        rare = f"{r['rare_chaos'] / divine:,.1f}" if r["rare_priced"] is not None else "아직"
+        lines.append(f"| {r['rank']} | {r['skill']} | {r['asc']} | {r['chaos'] / divine:,.1f} | "
+                     f"{r['unique_chaos'] / divine:,.1f} | {rare} | {', '.join(r['varies']) or '-'} |")
     names = [(n, e) for n, e in table.items() if not n.startswith("_")]
     scarce = sorted((e.get("listed", 0), n) for n, e in names if "listed" in e and e["listed"] < 5)
     lines += ["", "## 구하기 어려운 고유 아이템 (등록된 매물 5개 미만, 접속 안 한 판매자 포함)", ""]
@@ -187,10 +206,111 @@ def price_builds(league: str, realm: str) -> None:
     print(f"{out / f'가격_{realm}.md'}: {len(rows)} builds")
 
 
+# ---------------------------------------------------------------------------
+# Rare items: priced by what a similar item costs
+# ---------------------------------------------------------------------------
+CATEGORY = {"Helm": "armour.helmet", "BodyArmour": "armour.chest", "Gloves": "armour.gloves",
+            "Boots": "armour.boots", "Belt": "accessory.belt", "Ring": "accessory.ring",
+            "Ring2": "accessory.ring", "Amulet": "accessory.amulet"}
+# what the trade site adds up itself ("pseudo" stats), and the least that counts as worth asking for
+PSEUDO = {"life": ("pseudo.pseudo_total_life", 40), "res": ("pseudo.pseudo_total_elemental_resistance", 30),
+          "chaos": ("pseudo.pseudo_total_chaos_resistance", 15), "es": ("pseudo.pseudo_total_energy_shield", 30),
+          "speed": ("pseudo.pseudo_increased_movement_speed", 20)}
+LINES = [(re.compile(r"^\+(\d+) to maximum Life$"), "life", 1),
+         (re.compile(r"^\+(\d+) to maximum Energy Shield$"), "es", 1),
+         (re.compile(r"^\+(\d+)% to (Fire|Cold|Lightning) Resistance$"), "res", 1),
+         (re.compile(r"^\+(\d+)% to (Fire|Cold|Lightning) and (Fire|Cold|Lightning) Resistances$"), "res", 2),
+         (re.compile(r"^\+(\d+)% to all Elemental Resistances$"), "res", 3),
+         (re.compile(r"^\+(\d+)% to Chaos Resistance$"), "chaos", 1),
+         (re.compile(r"^\+(\d+)% to (Fire|Cold|Lightning) and Chaos Resistances$"), "both", 1),
+         (re.compile(r"^(\d+)% increased Movement Speed$"), "speed", 1)]
+
+
+def rare_profile(item: dict) -> dict:
+    """The few numbers a buyer of this kind of item searches by."""
+    got: dict[str, int] = {}
+    for key in ("implicitMods", "explicitMods", "craftedMods", "fracturedMods"):
+        for m in item.get(key) or []:
+            text = m.get("description") if isinstance(m, dict) else m
+            for pat, kind, times in LINES:
+                hit = pat.match(text or "")
+                if hit:
+                    v = int(hit.group(1)) * times
+                    for k in (("res", "chaos") if kind == "both" else (kind,)):
+                        got[k] = got.get(k, 0) + v
+    # ask for 85% of each value, rounded down to tens, so similar items share one question
+    return {k: (v * 85 // 100) // 10 * 10 for k, v in got.items() if v >= PSEUDO[k][1]}
+
+
+def rare_items(league: str, limit: int):
+    folder = DATA / league
+    done = 0
+    for raw in sorted((folder / "raw").glob("*.json")):
+        if done >= limit:
+            break
+        d = json.loads(raw.read_text(encoding="utf-8"))
+        items = [i for i in (d.get("items") or {}).get("items", []) if i.get("frameType") == 2 and i.get("inventoryId") in CATEGORY]
+        if len(items) < 3:
+            continue
+        done += 1
+        yield raw.stem, items
+
+
+def price_rares(league: str, realm: str, limit: int) -> None:
+    out = DATA / league / "가격"
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"rares_{realm}.json"
+    table = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    builds_out: dict[str, list] = table.setdefault("_builds", {})
+    site = trade.REALMS[realm]
+    market = trade.current_league(realm) if league == "Covens" else league
+    rates(realm, market)
+    asked = 0
+    for rank, items in rare_items(league, limit):
+        rows = []
+        for it in items:
+            prof = rare_profile(it)
+            cat = CATEGORY[it["inventoryId"]]
+            sig = cat + "|" + ",".join(f"{k}{v}" for k, v in sorted(prof.items()))
+            rows.append({"slot": it["inventoryId"], "sig": sig})
+            if not prof or (sig in table and time.time() - table[sig]["time"] < FRESH):
+                continue
+            # the three strongest numbers are enough to say what kind of item it is
+            strongest = sorted(prof.items(), key=lambda kv: -kv[1] / PSEUDO[kv[0]][1])[:3]
+            query = {"status": {"option": "any"},
+                     "filters": {"type_filters": {"filters": {"category": {"option": cat}, "rarity": {"option": "rare"}}}},
+                     "stats": [{"type": "and", "filters": [{"id": PSEUDO[k][0], "value": {"min": v}} for k, v in strongest]}]}
+            try:
+                found = paced_request(f"{site}/api/trade/search/{urllib.parse.quote(market)}",
+                                      {"query": query, "sort": {"price": "asc"}})
+                ids = found.get("result", [])[:10]
+                chaos = []
+                if ids:
+                    got = paced_request(f"{site}/api/trade/fetch/{','.join(ids)}?query={found['id']}")
+                    for row in got.get("result", []):
+                        pr = ((row or {}).get("listing") or {}).get("price") or {}
+                        if pr.get("amount") and pr.get("currency") in TO_CHAOS:
+                            chaos.append(round(pr["amount"] * TO_CHAOS[pr["currency"]], 1))
+                table[sig] = {"time": time.time(), "listed": found.get("total", 0), "chaos": sorted(chaos)}
+            except trade.TradeError as ex:
+                table[sig] = {"time": time.time(), "error": str(ex)[:120]}
+            asked += 1
+            if asked % 10 == 0:
+                path.write_text(json.dumps(table, ensure_ascii=False), encoding="utf-8")
+                print(f"  {asked} questions, build {rank}", flush=True)
+        builds_out[rank] = rows
+    path.write_text(json.dumps(table, ensure_ascii=False), encoding="utf-8")
+    print(f"{path}: {asked} questions asked, {len(builds_out)} builds")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("step", choices=["uniques", "builds"])
+    p.add_argument("step", choices=["uniques", "rares", "builds"])
     p.add_argument("--league", default="Covens")
     p.add_argument("--realm", default="kakao", choices=["kakao", "global"])
+    p.add_argument("--limit", type=int, default=100000, help="rares: how many builds")
     a = p.parse_args()
-    (price_uniques if a.step == "uniques" else price_builds)(a.league, a.realm)
+    if a.step == "rares":
+        price_rares(a.league, a.realm, a.limit)
+    else:
+        (price_uniques if a.step == "uniques" else price_builds)(a.league, a.realm)
