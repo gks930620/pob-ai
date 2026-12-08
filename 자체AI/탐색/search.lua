@@ -71,16 +71,61 @@ function search.state()
 		score = score(o), problems = problems(o), points = used })
 end
 
+-- Top players' taste, from the trained model: node id -> (how likely a top player takes it) - 0.5.
+-- It turns into a bonus on the score, so a liked notable is only given up for a clearly better one.
+local function taste(nodes)
+	local t = 0
+	if not search.taste then return 0 end
+	for _, n in ipairs(nodes) do
+		if n.type == "Notable" then t = t + (search.taste[n.id] or 0) end
+	end
+	return t
+end
+local function liking(t) return math.exp((search.beta or 0.3) * t) end
+
+-- PoB's own undo (RestoreUndoState) rebuilds the tree from a list of ids and loses the nodes of
+-- cluster jewels on the way, so the search keeps its own: which nodes were allocated, which masteries.
+local function snapshot()
+	local ids, m = {}, {}
+	for id in pairs(build.spec.allocNodes) do ids[id] = true end
+	for k, v in pairs(build.spec.masterySelections) do m[k] = v end
+	return { ids = ids, m = m }
+end
+
+local function restore(snap)
+	local spec = build.spec
+	for id, node in pairs(spec.allocNodes) do
+		if not snap.ids[id] then node.alloc = false spec.allocNodes[id] = nil end
+	end
+	local missing = {}
+	for id in pairs(snap.ids) do
+		local node = spec.nodes[id]
+		if node and not node.alloc then node.alloc = true spec.allocNodes[id] = node
+		elseif not node then missing[#missing + 1] = id end
+	end
+	for k in pairs(spec.masterySelections) do spec.masterySelections[k] = nil end
+	for k, v in pairs(snap.m) do spec.masterySelections[k] = v end
+	if #missing > 0 then
+		-- nodes of a cluster jewel that was cut off: PoB re-creates them from this list
+		for _, id in ipairs(missing) do table.insert(spec.allocSubgraphNodes, id) end
+		spec:BuildClusterJewelGraphs()
+	else
+		spec:BuildAllDependsAndPaths()
+	end
+end
+search.snapshot, search.restore = snapshot, restore
+
 -- Every group of points that can be taken out together without cutting anything else off.
 local function removable(maxPoints)
 	local calc, base = build.calcsTab:GetMiscCalculator()
 	local s0, list = score(base), {}
 	for _, node in pairs(build.spec.allocNodes) do
 		if plain(node) and node.depends and #node.depends <= maxPoints then
-			local set, points, ok, names = {}, 0, true, {}
+			local set, points, ok, names, gone = {}, 0, true, {}, {}
 			for _, d in ipairs(node.depends) do
 				-- keystones define the build; they are neither removed nor added
 				if not plain(d) or d.type == "Keystone" or (search.protect and search.protect[d.id]) then ok = false break end
+				gone[#gone + 1] = d
 				set[d] = true
 				if d.type ~= "Mastery" then points = points + 1 end
 				if d.type == "Notable" or d.type == "Keystone" then names[#names + 1] = d.dn end
@@ -88,11 +133,12 @@ local function removable(maxPoints)
 			if ok and points > 0 then
 				local o = calc({ removeNodes = set }, false)
 				search.calcs = (search.calcs or 0) + 1
-				local loss = s0 - score(o)
-				-- A notable whose removal changes nothing is one the calculator cannot see (leech, extra
-				-- projectiles, utility). A top player took it for a reason, so it is not free to remove.
-				if not (#names > 0 and math.abs(loss) < s0 * 1e-6) then
-					list[#list + 1] = { node = node, points = points, loss = loss / points, names = names }
+				local t = taste(gone)
+				local loss = s0 - score(o) / liking(t)
+				-- Without the model: a notable whose removal changes nothing is one the calculator cannot see
+				-- (leech, extra projectiles, utility). A top player took it for a reason, so it is not free.
+				if search.taste or not (#names > 0 and math.abs(loss) < s0 * 1e-6) then
+					list[#list + 1] = { node = node, points = points, loss = loss / points, names = names, taste = t }
 				end
 			end
 		end
@@ -103,7 +149,7 @@ end
 
 -- Spend up to `points` on whatever raises the score most per point, one pick at a time.
 local function spend(points, skip)
-	local picked = {}
+	local picked, liked = {}, 0
 	while points > 0 do
 		local calc, base = build.calcsTab:GetMiscCalculator()
 		local s0, p0 = score(base), problems(base)
@@ -117,17 +163,18 @@ local function spend(points, skip)
 				for _, p in ipairs(node.path) do add[p] = true end
 				local o = calc({ addNodes = add }, false)
 				search.calcs = search.calcs + 1
-				local gain = (score(o) - s0) / node.pathDist
+				local gain = (score(o) * liking(taste(node.path)) - s0) / node.pathDist
 				if problems(o) <= p0 and gain > 0 and (not bestGain or gain > bestGain) then best, bestGain = node, gain end
 			end
 		end
 		if not best then break end
 		points = points - best.pathDist
 		picked[#picked + 1] = best.dn
+		liked = liked + taste(best.path)
 		build.spec:AllocNode(best)
 		recalc()
 	end
-	return picked
+	return picked, liked
 end
 
 -- One round: take out the least useful points, spend them again, keep the result only if the score rose.
@@ -142,20 +189,24 @@ function search.round(dpsWeight, ehpWeight, maxPoints, tries)
 	for i = 1, math.min(tries, #list) do
 		local cand = list[i]
 		tried = tried + 1
-		local saved = build.spec:CreateUndoState()
+		local saved = snapshot()
+		local usedBefore = build.spec:CountAllocNodes()
 		local skip = {}
 		for _, d in ipairs(cand.node.depends) do skip[d.id] = true end
 		build.spec:DeallocNode(cand.node)
 		recalc()
-		local picked = spend(cand.points, skip)
+		local picked, liked = spend(cand.points, skip)
 		local after = build.calcsTab.mainOutput
 		local s1 = score(after)
-		if s1 > s0 * 1.001 and problems(after) <= p0 and #picked > 0 then
+		local felt = s1 * liking(liked - cand.taste)   -- the PoB score with the taste bonus
+		-- never end up with more points than before (re-pathing can make a pick cost more than it said)
+		if felt > s0 * 1.001 and problems(after) <= p0 and #picked > 0 and build.spec:CountAllocNodes() <= usedBefore then
 			build.spec:AddUndoState()
 			return dkjson.encode({ improved = true, removed = cand.names, points = cand.points, added = picked,
-				gainPct = (s1 / s0 - 1) * 100, dps = dpsOf(after), ehp = ehpOf(after), tried = tried })
+				gainPct = (felt / s0 - 1) * 100, pobPct = (s1 / s0 - 1) * 100, tasteChange = liked - cand.taste,
+				dps = dpsOf(after), ehp = ehpOf(after), tried = tried })
 		end
-		build.spec:RestoreUndoState(saved)
+		restore(saved)
 		recalc()
 	end
 	return dkjson.encode({ improved = false, tried = tried })
@@ -263,7 +314,7 @@ function search.describe(maxPoints)
 	for id, node in pairs(build.spec.nodes) do
 		if not node.alloc and plain(node) and node.type ~= "Mastery" and node.type ~= "Keystone" and node.path
 			and node.pathDist and node.pathDist <= maxPoints and (node.type ~= "Normal" or node.pathDist <= 2) then
-			adds[#adds + 1] = { id = id, pts = node.pathDist }
+			adds[#adds + 1] = { id = id, pts = node.pathDist, notable = node.type == "Notable" or nil }
 		end
 	end
 	local weapons = {}
@@ -280,8 +331,12 @@ function search.describe(maxPoints)
 end
 
 -- Hand over the model's advice: ids that must stay, and ids worth trying (nil = try everything).
-function search.advise(protectJson, shortlistJson)
-	search.protect, search.shortlist = nil, nil
+function search.advise(protectJson, shortlistJson, tasteJson)
+	search.protect, search.shortlist, search.taste = nil, nil, nil
+	if tasteJson then
+		search.taste = {}
+		for id, t in pairs(dkjson.decode(tasteJson)) do search.taste[tonumber(id)] = t end
+	end
 	if protectJson then
 		search.protect = {}
 		for _, id in ipairs(dkjson.decode(protectJson)) do search.protect[id] = true end

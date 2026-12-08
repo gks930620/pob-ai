@@ -56,7 +56,8 @@ def improve(engine: PobEngine, xml: Path, goal: str, rounds: int, log, rank: str
             print(f"  {n}번째: 더 나은 바꿈을 찾지 못해 멈춤")
             break
         print(f"  {n}번째: {', '.join(r['removed']) or '일반 노드'} ({r['points']}포인트) 빼고 → "
-              f"{', '.join(r['added'])}  점수 +{r['gainPct']:.1f}%")
+              f"{', '.join(r['added'])}  점수 +{r['gainPct']:.1f}%"
+              + (f" (PoB {r['pobPct']:+.1f}%, 선호도 {r['tasteChange']:+.2f})" if "pobPct" in r else ""))
         log.write(json.dumps({"rank": rank, "skill": main["skill"], "goal": goal, "round": n, **r}, ensure_ascii=False) + "\n")
     end = json.loads(engine.run("return search.state()"))
     calcs = int(engine.run("return search.take_calcs()"))
