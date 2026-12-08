@@ -21,7 +21,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from model import BuildModel, Vocab, numbers, read_rows, save
+from model import BuildModel, Priors, Vocab, numbers, read_rows, save
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 
@@ -45,9 +45,10 @@ def build_tensors(rows, V, haves=None):
             torch.tensor([numbers(r, len(h)) for r, h in zip(rows, haves)]))
 
 
-def gain_batch(rows, V):
-    """Every scanned change of these build states: which state, which node, add/remove, points, PoB's answer."""
-    which, cand, kind, pts, target = [], [], [], [], []
+def gain_batch(rows, V, P, leave_out: bool):
+    """Every scanned change of these build states: which state, which node, add/remove, points,
+    the counted average, PoB's answer."""
+    which, cand, kind, pts, prior, target = [], [], [], [], [], []
     for n, r in enumerate(rows):
         for k, key in ((0.0, "adds"), (1.0, "removes")):
             for c in r[key]:
@@ -55,8 +56,10 @@ def gain_batch(rows, V):
                 cand.append(V["node"](c["id"]))
                 kind.append(k)
                 pts.append(c["pts"] / 6)
+                prior.append(P.gain("ar"[int(k)], r["skill"], c["id"], r["rank"] if leave_out else None))
                 target.append([c["d"], c["e"]])
-    return torch.tensor(which), torch.tensor(cand), torch.tensor(kind), torch.tensor(pts), torch.tensor(target)
+    return (torch.tensor(which), torch.tensor(cand), torch.tensor(kind), torch.tensor(pts),
+            torch.tensor(prior), torch.tensor(target))
 
 
 def hide(full: list[int], rng: random.Random, share: float | None = None):
@@ -98,12 +101,15 @@ def main(league: str, epochs: int, seed: int) -> None:
             V["weapon"].add(w)
     sizes = dict(nodes=len(V["node"]), skills=len(V["skill"]), ascs=len(V["asc"]), weapons=len(V["weapon"]))
     model = BuildModel(**sizes)
+    P = Priors().fit(train)
+    popular = [V["node"](i) for i, _ in sorted(P.pall.items(), key=lambda kv: -kv[1])[:800]]
     opt = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=1e-3)
     huber, bce = nn.SmoothL1Loss(beta=0.05), nn.BCEWithLogitsLoss()
 
     real = [r for r in train if r["variant"] == 0]           # the builds as their players made them
     real_nodes = [[V["node"](i) for i in r["alloc"]] for r in real]
     all_nodes = list(range(1, len(V["node"])))
+    ids_of = {n: i for i, n in V["node"].index.items()}
     rng = random.Random(seed)
     began = time.time()
     for epoch in range(1, epochs + 1):
@@ -113,24 +119,27 @@ def main(league: str, epochs: int, seed: int) -> None:
         for at in range(0, len(train), 16):
             batch = train[at:at + 16]
             h = model.build(*build_tensors(batch, V))
-            which, cand, kind, pts, target = gain_batch(batch, V)
-            loss_gain = huber(model.gains(h[which], cand, kind, pts), target)
+            which, cand, kind, pts, prior, target = gain_batch(batch, V, P, True)
+            loss_gain = huber(model.gains(h[which], cand, kind, pts, prior), target)
 
             # the imitation lesson: hide some nodes of real builds, ask which ones belong
             picks = rng.sample(range(len(real)), min(16, len(real)))
-            left, which2, cand2, label = [], [], [], []
+            left, which2, cand2, label, prior2 = [], [], [], [], []
             for n, p in enumerate(picks):
                 keep, hidden = hide(real_nodes[p], rng)
                 left.append(keep)
                 own = set(real_nodes[p])
-                others = [x for x in rng.sample(all_nodes, min(len(all_nodes), len(hidden) * 4)) if x not in own]
-                for x in hidden:
-                    which2.append(n); cand2.append(x); label.append(1.0)
-                for x in others:
-                    which2.append(n); cand2.append(x); label.append(0.0)
+                # wrong answers: half any node, half nodes many players take (the hard ones)
+                pool = rng.sample(all_nodes, min(len(all_nodes), len(hidden) * 2)) + \
+                    rng.sample(popular, min(len(popular), len(hidden) * 2))
+                others = [x for x in pool if x not in own]
+                for x, y in [(x, 1.0) for x in hidden] + [(x, 0.0) for x in others]:
+                    which2.append(n); cand2.append(x); label.append(y)
+                    prior2.append(P.want(real[p]["ascendancy"], ids_of[x], real[p]["rank"]))
             sub = [real[p] for p in picks]
             h2 = model.build(*build_tensors(sub, V, left))
-            loss_want = bce(model.wants(h2[torch.tensor(which2)], torch.tensor(cand2)), torch.tensor(label))
+            loss_want = bce(model.wants(h2[torch.tensor(which2)], torch.tensor(cand2), torch.tensor(prior2)),
+                            torch.tensor(label))
 
             loss = loss_gain * 10 + loss_want
             opt.zero_grad()
@@ -142,13 +151,13 @@ def main(league: str, epochs: int, seed: int) -> None:
             print(f"  epoch {epoch}: gain error {total_gain / steps:.4f}, imitation error {total_want / steps:.3f} "
                   f"({time.time() - began:.0f}s)", flush=True)
 
-    save(folder / "model.pt", model, V, sizes)
-    report = evaluate(model, V, train, test, seed)
+    save(folder / "model.pt", model, V, sizes, P)
+    report = evaluate(model, V, P, train, test, seed)
     (folder / "결과.md").write_text(report, encoding="utf-8")
     print(report)
 
 
-def evaluate(model, V, train, test, seed) -> str:
+def evaluate(model, V, P, train, test, seed) -> str:
     model.eval()
     lines = ["# 학습 결과", "",
              f"학습에 쓴 빌드 {len({r['rank'] for r in train})}개, 시험용으로 따로 둔 빌드 {len({r['rank'] for r in test})}개. "
@@ -171,7 +180,8 @@ def evaluate(model, V, train, test, seed) -> str:
             h = model.build(*build_tensors([r], V))
             cand = torch.tensor([V["node"](c["id"]) for c in r["adds"]])
             pts = torch.tensor([c["pts"] / 6 for c in r["adds"]])
-            pred = model.gains(h.expand(len(cand), -1), cand, torch.zeros(len(cand)), pts).sum(1)
+            prior = torch.tensor([P.gain("a", r["skill"], c["id"]) for c in r["adds"]])
+            pred = model.gains(h.expand(len(cand), -1), cand, torch.zeros(len(cand)), pts, prior).sum(1)
             true = torch.tensor([c["d"] + c["e"] for c in r["adds"]])
             base = torch.tensor([avg(mean_skill.get((r["skill"], c["id"])) or mean_all.get(c["id"]) or [0.0]) for c in r["adds"]])
             best = set(true.topk(10).indices.tolist())
@@ -210,7 +220,7 @@ def evaluate(model, V, train, test, seed) -> str:
                 continue
             kept = set(keep)
             h = model.build(*build_tensors([r], V, [[V["node"](i) for i in keep]]))
-            score = model.wants(h.expand(len(num), -1), num)
+            score = model.wants(h.expand(len(num), -1), num, torch.tensor([P.want(r["ascendancy"], i) for i in ids]))
             seen = max(seen_asc.get(r["ascendancy"], 0), 1)
             base = torch.tensor([pop_asc.get((r["ascendancy"], int(i)), 0) / seen + 0.01 * pop_all.get(int(i), 0) for i in ids])
             block = torch.tensor([i in kept for i in ids])
