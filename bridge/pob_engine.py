@@ -16,6 +16,47 @@ ROOT = Path(__file__).resolve().parent.parent
 POB_DIR = Path(os.environ.get("POB_DIR", ROOT / "pob"))
 HELPERS = Path(__file__).resolve().parent / "helpers.lua"
 
+# Headless PoB's Inflate is a stub that returns "" (the real one lives in the GUI's SimpleGraphic).
+# Timeless and abyss jewel data are zlib files, so without this every build with such a jewel fails
+# to load, and PoB even saves the empty result as its .bin cache. This one uses runtime/zlib1.dll.
+INFLATE = r"""
+local ffi = require("ffi")
+ffi.cdef[[
+typedef struct {
+	const unsigned char *next_in; unsigned int avail_in; unsigned long total_in;
+	unsigned char *next_out; unsigned int avail_out; unsigned long total_out;
+	const char *msg; void *state; void *zalloc; void *zfree; void *opaque;
+	int data_type; unsigned long adler; unsigned long reserved;
+} pobai_z_stream;
+const char *zlibVersion(void);
+int inflateInit2_(pobai_z_stream *strm, int windowBits, const char *version, int stream_size);
+int inflate(pobai_z_stream *strm, int flush);
+int inflateEnd(pobai_z_stream *strm);
+]]
+local z = ffi.load("zlib1")
+function Inflate(data)
+	if not data or #data == 0 then return nil, "no data" end
+	local s = ffi.new("pobai_z_stream")
+	-- 15 + 32: zlib or gzip header, detected automatically (as the real Inflate does)
+	if z.inflateInit2_(s, 15 + 32, z.zlibVersion(), ffi.sizeof(s)) ~= 0 then return nil, "inflateInit failed" end
+	local input = ffi.new("unsigned char[?]", #data)
+	ffi.copy(input, data, #data)
+	s.next_in, s.avail_in = input, #data
+	local size = 1048576
+	local out = ffi.new("unsigned char[?]", size)
+	local parts = {}
+	while true do
+		s.next_out, s.avail_out = out, size
+		local r = z.inflate(s, 0)
+		parts[#parts + 1] = ffi.string(out, size - s.avail_out)
+		if r == 1 then break end  -- Z_STREAM_END
+		if r ~= 0 then z.inflateEnd(s) return nil, "inflate error " .. r end
+	end
+	z.inflateEnd(s)
+	return table.concat(parts)
+end
+"""
+
 
 class LuaError(RuntimeError):
     pass
@@ -63,6 +104,7 @@ class PobEngine:
             "io.read = function() error('PoB startup failed: ' .. tostring(__mainObject__ and __mainObject__.promptMsg)) end\n"
             'dofile("HeadlessWrapper.lua")\n'
         )
+        self.run(INFLATE, name="inflate.lua")
         self.run(HELPERS.read_text(encoding="utf-8"), name="helpers.lua")
 
     # -- low level -----------------------------------------------------
