@@ -1,6 +1,6 @@
 """Turn collected characters into Path of Building builds and a table of facts about them.
 
-    python 자체AI/정리/to_pob.py [--league Covens] [--limit 100000]
+    python 자체AI/정리/to_pob.py [--league Covens] [--limit 100000] [--again]
 
 For every file in data/<league>/raw/ this loads the character into the real PoB calculator
 (the same import PoB's own "Import from website" does) and writes
@@ -28,21 +28,32 @@ STATS = ["CombinedDPS", "TotalDPS", "FullDPS", "Life", "EnergyShield", "Mana", "
          "FireResist", "ColdResist", "LightningResist", "ChaosResist", "BlockChance", "SpellSuppressionChance"]
 
 
-def main(league: str, limit: int) -> None:
+def main(league: str, limit: int, again: bool = False) -> None:
     folder = DATA / league
     out = folder / "pob"
     out.mkdir(parents=True, exist_ok=True)
     engine, done, failed = PobEngine(), 0, 0
-    with (folder / "summary.jsonl").open("a", encoding="utf-8") as table:
+    # the same fight settings and main-skill choice the search uses (탐색/search.lua), so the stats,
+    # the main skill and its gem group here match what the search and the learning see
+    engine.run((HERE.parent / "탐색" / "search.lua").read_text(encoding="utf-8"), name="search.lua")
+    summary = folder / "summary.jsonl"
+    # --again: convert everything once more into a new table, which replaces the old one only at the end
+    target_table = folder / "summary.new.jsonl" if again else summary
+    with target_table.open("w" if again else "a", encoding="utf-8") as table:
         for raw in sorted((folder / "raw").glob("*.json")):
             target = out / (raw.stem + ".xml")
-            if target.exists() or done >= limit:
+            if (target.exists() and not again) or done >= limit:
                 continue
             d = json.loads(raw.read_text(encoding="utf-8"))
             char = d["items"].get("character") or d["ladder"]["character"]
             try:
                 engine.new()
                 info = engine.call("import_character", json.dumps(char), json.dumps(d["items"]), json.dumps(d["passives"]))
+                engine.run("search.fight_settings()")
+                picked = json.loads(engine.run("return search.pick_main()"))
+                info["mainSkill"] = picked.get("skill")
+                if picked.get("minionSkill"):
+                    info["minionSkill"] = picked["minionSkill"]
                 stats = {s["stat"]: s["value"] for s in engine.call("stats") if s.get("stat") in STATS}
                 skills = [{"main": g.get("main", False), "slot": g.get("slot"), "enabled": g.get("enabled", True),
                            "gems": [{"name": x["name"], "support": x.get("support", False), "level": x.get("level"),
@@ -60,15 +71,19 @@ def main(league: str, limit: int) -> None:
                    "dead": d["ladder"].get("dead", False), "info": info, "stats": stats,
                    "skills": skills, "items": items, "tree": tree, "nodes": d["passives"].get("hashes", [])}
             table.write(json.dumps(row, ensure_ascii=False) + "\n")
+            table.flush()
             done += 1
             if done % 20 == 0:
                 print(f"  converted {done}", flush=True)
-    print(f"{out}: {done} new builds, {failed} failed")
+    if again:
+        target_table.replace(summary)
+    print(f"{out}: {done} {'builds' if again else 'new builds'}, {failed} failed")
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--league", default="Covens")
     p.add_argument("--limit", type=int, default=100000)
+    p.add_argument("--again", action="store_true", help="convert every build again (after a fix in the engine)")
     a = p.parse_args()
-    main(a.league, a.limit)
+    main(a.league, a.limit, a.again)

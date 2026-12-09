@@ -54,6 +54,7 @@ local FIGHT = {
 	usePowerCharges = true, useFrenzyCharges = true, useEnduranceCharges = true,
 	configResonanceCount = 50, configUnholyResonanceCount = 50,   -- Trinity / Unholy Trinity, near the cap
 	heraldOfAgonyVirulenceStack = 40,                              -- the usual maximum
+	toxicRainPodOverlap = 99,              -- all pods on a boss; PoB caps it at the projectile count (default 1)
 }
 function search.fight_settings()
 	for k, v in pairs(FIGHT) do build.configTab.input[k] = v end
@@ -71,7 +72,9 @@ local function minionSrc(g)
 end
 
 function search.pick_main()
+	-- a Vaal skill is used now and then, not all the time: it is the main skill only when nothing else deals damage
 	local best, bestDps = { build.mainSocketGroup, 1, nil }, -1
+	local vaal, vaalDps = nil, -1
 	for i, g in ipairs(build.skillsTab.socketGroupList) do
 		if g.enabled then
 			build.mainSocketGroup = i
@@ -79,15 +82,20 @@ function search.pick_main()
 			for a = 1, math.max(1, #(g.displaySkillList or {})) do
 				g.mainActiveSkill = a
 				recalc()
+				local shown = g.displaySkillList and g.displaySkillList[a]
+				local isVaal = shown and shown.activeEffect.grantedEffect.name:match("^Vaal ") ~= nil
 				local src, attacks = minionSrc(g)
 				for m = 1, attacks or 1 do
 					if src then src.skillMinionSkill, src.skillMinionSkillCalcs = m, m recalc() end
 					local d = dpsOf(build.calcsTab.mainOutput)
-					if d > bestDps then best, bestDps = { i, a, src and m }, d end
+					if isVaal then
+						if d > vaalDps then vaal, vaalDps = { i, a, src and m }, d end
+					elseif d > bestDps then best, bestDps = { i, a, src and m }, d end
 				end
 			end
 		end
 	end
+	if bestDps <= 0 and vaal and vaalDps > 0 then best = vaal end
 	build.mainSocketGroup = best[1]
 	local g = build.skillsTab.socketGroupList[best[1]]
 	if g then

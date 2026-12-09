@@ -114,8 +114,11 @@ python 자체AI/탐색/improve_tree.py --model    모델이 고른 후보만 PoB
 | 보조 젬 후보는 그 스킬 상위 유저 5% 이상이 쓰는 것만 | Kinetic Blast를 지뢰로 바꾸고, Herald of Agony에 Eclipse를 넣음 |
 | 지뢰·덫·토템·발동 등 플레이 방식을 바꾸는 젬 제외 | 숫자는 오르지만 다른 빌드가 됨 |
 | Awakened, Enlighten·Empower·Enhance 젬 제외 | 가격을 모르는 채로 가장 비싼 젬을 고름 (가격 단계에서 다시 넣을 예정) |
-| 충전, Trinity 공명, Herald of Agony의 Virulence 중첩은 켜고 계산 (`search.fight_settings`) | Trinity가 쓸모없다고 빼 버림 (켜니 그 빌드 딜이 4,588만 → 6,768만) |
+| 충전, Trinity 공명, Herald of Agony의 Virulence 중첩, Toxic Rain의 겹치는 포드 수는 보스전 기준으로 켜고 계산 (`search.fight_settings`) | Trinity가 쓸모없다고 빼 버림 (켜니 그 빌드 딜이 4,588만 → 6,768만) |
 | 주 스킬은 소환수의 공격까지 하나씩 바꿔 보고 딜이 가장 큰 것으로 | Herald of Agony 빌드를 소환수의 약한 공격(Mortar)으로 계산해 딜 3,940 (Tail Spike로 바르게 고르니 572만) |
+| Vaal 스킬은 다른 스킬이 딜을 못 낼 때만 주 스킬로 | Toxic Rain 빌드를 가끔 쓰는 Vaal Caustic Arrow 빌드로 봄 |
+| 정리 단계도 탐색과 같은 설정과 주 스킬 고르기를 씀 | 통계와 가격표의 주 스킬이 오라나 표식(Determination, Sniper's Mark)으로 나옴 |
+| 창 없는 PoB 엔진에 압축 풀기 기능을 넣음 | 시간의 보석·심연 주얼을 낀 빌드 94개가 변환 실패, 성공한 빌드도 주얼 효과가 빠짐 (생존력 136,657 → 68,163) |
 | 추천 후보에서 찾지 못한 마지막 포인트는 가까운 노드 중 손해 없는 것에 씀 | 포인트 1개를 안 쓰고 남김 |
 | 되돌리기는 직접 만든 것을 씀 | PoB의 되돌리기가 클러스터 주얼 노드를 잃어버려 포인트가 123 → 81로 줄어듦 |
 
