@@ -58,12 +58,7 @@ def gem_taste(league: str) -> dict[str, dict[str, float]]:
 def improve(engine: PobEngine, xml: Path, goal: str, rounds: int, log, rank: str, advisor=None,
             gems: dict | None = None) -> dict | None:
     engine.load_xml(xml.read_text(encoding="utf-8"), xml.stem)
-    # a freshly imported character has no charges switched on, which makes charge nodes look worthless
-    for key in ("usePowerCharges", "useFrenzyCharges", "useEnduranceCharges"):
-        engine.call("set_config", key, True)
-    # in a real fight Trinity / Unholy Trinity keep their resonance near the cap; PoB starts at 0
-    for key in ("configResonanceCount", "configUnholyResonanceCount"):
-        engine.call("set_config", key, 50)
+    engine.run("search.fight_settings()")  # charges, Trinity, Virulence: see search.lua
     main = json.loads(engine.run("return search.pick_main()"))
     start = json.loads(engine.run("return search.state()"))
     worn = [i for i in engine.call("items") if "Swap" not in i["slot"] and "Flask" not in i["slot"]]

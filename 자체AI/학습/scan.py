@@ -45,8 +45,7 @@ def main(league: str, variants: int, limit: int) -> None:
             try:
                 for v in range(variants):
                     engine.load_xml(xml, f.stem)
-                    for key in ("usePowerCharges", "useFrenzyCharges", "useEnduranceCharges"):
-                        engine.call("set_config", key, True)
+                    engine.run("search.fight_settings()")
                     main_skill = json.loads(engine.run("return search.pick_main()"))["skill"]
                     if v == 0:
                         worn = [i for i in engine.call("items") if "Swap" not in i["slot"] and "Flask" not in i["slot"]]

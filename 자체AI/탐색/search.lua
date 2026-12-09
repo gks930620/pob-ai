@@ -47,21 +47,59 @@ local function plain(node)
 		and node.type ~= "AscendClassStart" and node.type ~= "Socket"
 end
 
--- Imported characters arrive with whichever gem group came first as "main". Use the one that deals the damage.
+-- An imported character comes with PoB's empty settings, which describe no fight at all: no charges,
+-- Trinity at 0 resonance, Herald of Agony at 0 Virulence. Nodes and gems that feed those then look worthless.
+-- These are the values a player keeps up while fighting a boss.
+local FIGHT = {
+	usePowerCharges = true, useFrenzyCharges = true, useEnduranceCharges = true,
+	configResonanceCount = 50, configUnholyResonanceCount = 50,   -- Trinity / Unholy Trinity, near the cap
+	heraldOfAgonyVirulenceStack = 40,                              -- the usual maximum
+}
+function search.fight_settings()
+	for k, v in pairs(FIGHT) do build.configTab.input[k] = v end
+	build.configTab:BuildModList()
+	recalc()
+end
+
+-- Imported characters arrive with whichever gem group came first as "main", and a minion with its
+-- first attack selected (Herald of Agony's crawler: Mortar, 49 thousand, instead of Tail Spike, 5.7 million).
+-- Try every group, every active skill in it and every attack of its minion; keep the one that deals the damage.
+local function minionSrc(g)
+	local a = g.displaySkillList and g.displaySkillList[g.mainActiveSkill or 1]
+	local s = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player.mainSkill
+	if a and s and s.minion and s.minion.activeSkillList then return a.activeEffect.srcInstance, #s.minion.activeSkillList end
+end
+
 function search.pick_main()
-	local best, bestDps = build.mainSocketGroup, -1
+	local best, bestDps = { build.mainSocketGroup, 1, nil }, -1
 	for i, g in ipairs(build.skillsTab.socketGroupList) do
 		if g.enabled then
 			build.mainSocketGroup = i
 			recalc()
-			local d = dpsOf(build.calcsTab.mainOutput)
-			if d > bestDps then best, bestDps = i, d end
+			for a = 1, math.max(1, #(g.displaySkillList or {})) do
+				g.mainActiveSkill = a
+				recalc()
+				local src, attacks = minionSrc(g)
+				for m = 1, attacks or 1 do
+					if src then src.skillMinionSkill, src.skillMinionSkillCalcs = m, m recalc() end
+					local d = dpsOf(build.calcsTab.mainOutput)
+					if d > bestDps then best, bestDps = { i, a, src and m }, d end
+				end
+			end
 		end
 	end
-	build.mainSocketGroup = best
+	build.mainSocketGroup = best[1]
+	local g = build.skillsTab.socketGroupList[best[1]]
+	if g then
+		g.mainActiveSkill = best[2]
+		recalc()
+		local src = minionSrc(g)
+		if src and best[3] then src.skillMinionSkill, src.skillMinionSkillCalcs = best[3], best[3] end
+	end
 	recalc()
 	local skill = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player.mainSkill
-	return dkjson.encode({ group = best, skill = skill and skill.activeEffect.grantedEffect.name or nil })
+	return dkjson.encode({ group = best[1], skill = skill and skill.activeEffect.grantedEffect.name or nil,
+		minionSkill = skill and skill.minion and skill.minion.mainSkill and skill.minion.mainSkill.activeEffect.grantedEffect.name or nil })
 end
 
 function search.state()
@@ -150,6 +188,9 @@ end
 -- Spend up to `points` on whatever raises the score most per point, one pick at a time.
 local function spend(points, skip)
 	local picked, liked = {}, 0
+	-- first only the shortlist and only gains; when that finds nothing, the last few points go to the
+	-- best of all nearby nodes, even one PoB sees as zero (a point left unspent helps nobody)
+	local wide = false
 	while points > 0 do
 		local calc, base = build.calcsTab:GetMiscCalculator()
 		local s0, p0 = score(base), problems(base)
@@ -157,22 +198,29 @@ local function spend(points, skip)
 		local best, bestGain
 		for _, node in pairs(build.spec.nodes) do
 			if not node.alloc and plain(node) and node.type ~= "Mastery" and node.path and node.pathDist
-				and node.pathDist <= points and not skip[node.id] and (not search.shortlist or search.shortlist[node.id])
+				and node.pathDist <= points and not skip[node.id]
+				and (wide or not search.shortlist or search.shortlist[node.id])
 				and (node.type == "Notable" or (node.type == "Normal" and node.pathDist == 1)) then
 				local add = {}
 				for _, p in ipairs(node.path) do add[p] = true end
 				local o = calc({ addNodes = add }, false)
 				search.calcs = search.calcs + 1
 				local gain = (score(o) * liking(taste(node.path)) - s0) / node.pathDist
-				if problems(o) <= p0 and gain > 0 and (not bestGain or gain > bestGain) then best, bestGain = node, gain end
+				local enough = gain > 0 or (wide and score(o) >= s0)
+				if problems(o) <= p0 and enough and (not bestGain or gain > bestGain) then best, bestGain = node, gain end
 			end
 		end
-		if not best then break end
-		points = points - best.pathDist
-		picked[#picked + 1] = best.dn
-		liked = liked + taste(best.path)
-		build.spec:AllocNode(best)
-		recalc()
+		if not best and not wide then
+			wide = true
+		elseif not best then
+			break
+		else
+			points = points - best.pathDist
+			picked[#picked + 1] = best.dn
+			liked = liked + taste(best.path)
+			build.spec:AllocNode(best)
+			recalc()
+		end
 	end
 	return picked, liked
 end
@@ -313,7 +361,7 @@ function search.describe(maxPoints)
 		if plain(node) and node.type == "Notable" then notables[#notables + 1] = id end
 	end
 	for id, node in pairs(build.spec.nodes) do
-		if not node.alloc and plain(node) and node.type ~= "Mastery" and node.type ~= "Keystone" and node.path
+		if not node.alloc and plain(node) and node.type ~= "Mastery" and node.path
 			and node.pathDist and node.pathDist <= maxPoints and (node.type ~= "Normal" or node.pathDist <= 2) then
 			adds[#adds + 1] = { id = id, pts = node.pathDist, notable = node.type == "Notable" or nil }
 		end
