@@ -45,9 +45,11 @@ def main(league: str, variants: int, limit: int) -> None:
             try:
                 for v in range(variants):
                     engine.load_xml(xml, f.stem)
-                    engine.run("search.fight_settings()")
-                    main_skill = json.loads(engine.run("return search.pick_main()"))["skill"]
                     if v == 0:
+                        engine.run("search.fight_settings()")
+                        main_skill = json.loads(engine.run("return search.pick_main()"))["skill"]
+                        # finding the main skill is slow: keep the answer for the other variants
+                        xml = engine.export_xml()
                         worn = [i for i in engine.call("items") if "Swap" not in i["slot"] and "Flask" not in i["slot"]]
                         state = json.loads(engine.run("return search.state()"))
                         if main_skill in (None, "Default Attack") or len(worn) < 8 or state["dps"] < 1000 or state["ehp"] <= 0:
