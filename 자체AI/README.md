@@ -115,6 +115,9 @@ python 자체AI/탐색/improve_tree.py --model    모델이 고른 후보만 PoB
 | 지뢰·덫·토템·발동 등 플레이 방식을 바꾸는 젬 제외 | 숫자는 오르지만 다른 빌드가 됨 |
 | Awakened, Enlighten·Empower·Enhance 젬 제외 | 가격을 모르는 채로 가장 비싼 젬을 고름 (가격 단계에서 다시 넣을 예정) |
 | 충전, Trinity 공명, Herald of Agony의 Virulence 중첩, Toxic Rain의 겹치는 포드 수는 보스전 기준으로 켜고 계산 (`search.fight_settings`) | Trinity가 쓸모없다고 빼 버림 (켜니 그 빌드 딜이 4,588만 → 6,768만) |
+| 주 스킬은 보조 젬 4개 이상을 연결한 스킬 중 딜이 가장 큰 것 (없으면 10만 딜 이상인 다른 공격 스킬). 이동기·오라·처치 시 폭발은 제외 | 벗은 캐릭터와 오라 전담 빌드의 주 스킬이 Shield Charge, Clarity, 처치 시 폭발로 나옴 |
+| 주 스킬이 없거나 방어구·무기·장신구를 8칸 미만 입은 빌드는 학습과 통계에서 뺌 (주얼은 장비로 세지 않음) | 주얼까지 세는 바람에 장비를 벗은 캐릭터가 섞임 |
+| 본체 딜과 소환수 딜 중 큰 쪽을 씀 | Dominating Blow 빌드의 딜 809만을 1.8만으로 계산 |
 | 주 스킬은 소환수의 공격까지 하나씩 바꿔 보고 딜이 가장 큰 것으로 | Herald of Agony 빌드를 소환수의 약한 공격(Mortar)으로 계산해 딜 3,940 (Tail Spike로 바르게 고르니 572만) |
 | Vaal 스킬은 다른 스킬이 딜을 못 낼 때만 주 스킬로 | Toxic Rain 빌드를 가끔 쓰는 Vaal Caustic Arrow 빌드로 봄 |
 | 정리 단계도 탐색과 같은 설정과 주 스킬 고르기를 씀 | 통계와 가격표의 주 스킬이 오라나 표식(Determination, Sniper's Mark)으로 나옴 |

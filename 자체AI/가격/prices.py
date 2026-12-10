@@ -153,7 +153,8 @@ def price_builds(league: str, realm: str) -> None:
     rows = []
     for r in builds(league):
         worn = [i for i in r["items"] if i.get("slot") and "Swap" not in i["slot"]]
-        if len(worn) < 8 or r["info"].get("mainSkill") in (None, "Default Attack"):
+        # spectre builds have a main skill but no damage PoB can see; they still have a price
+        if not r["info"].get("mainSkill") or r["info"].get("worn", 0) < 8:
             continue
         total, varies, missing, rare = 0.0, [], [], 0
         for i in worn:

@@ -51,7 +51,9 @@ def main(league: str, limit: int, again: bool = False) -> None:
                 info = engine.call("import_character", json.dumps(char), json.dumps(d["items"]), json.dumps(d["passives"]))
                 engine.run("search.fight_settings()")
                 picked = json.loads(engine.run("return search.pick_main()"))
-                info["mainSkill"] = picked.get("skill")
+                info["mainSkill"] = picked.get("skill")   # None: nothing this build does can be calculated
+                info["mainDps"], info["real"] = picked["dps"], picked["real"]
+                info["worn"] = picked["worn"]
                 if picked.get("minionSkill"):
                     info["minionSkill"] = picked["minionSkill"]
                 stats = {s["stat"]: s["value"] for s in engine.call("stats") if s.get("stat") in STATS}

@@ -21,8 +21,7 @@ DATA = Path(__file__).resolve().parent.parent / "data"
 
 def usable(row: dict) -> bool:
     """Leave out characters that are not a real build: stripped of gear, or nothing to calculate."""
-    worn = [i for i in row["items"] if i.get("slot") and "Swap" not in i["slot"] and "Flask" not in i["slot"]]
-    return len(worn) >= 8 and bool(row["info"].get("mainSkill")) and len(row.get("nodes", [])) >= 80
+    return bool(row["info"].get("real")) and len(row.get("nodes", [])) >= 80
 
 
 def main_group(row: dict) -> list[dict]:

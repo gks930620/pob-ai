@@ -61,8 +61,7 @@ def improve(engine: PobEngine, xml: Path, goal: str, rounds: int, log, rank: str
     engine.run("search.fight_settings()")  # charges, Trinity, Virulence: see search.lua
     main = json.loads(engine.run("return search.pick_main()"))
     start = json.loads(engine.run("return search.state()"))
-    worn = [i for i in engine.call("items") if "Swap" not in i["slot"] and "Flask" not in i["slot"]]
-    if start["dps"] <= 0 or start["ehp"] <= 0 or main["skill"] in (None, "Default Attack") or len(worn) < 8:
+    if not main["real"] or start["dps"] <= 0 or start["ehp"] <= 0:
         print(f"{rank}: 장비를 벗겨 두었거나 계산할 스킬이 없어 건너뜀")
         return None
     w = GOALS[goal]

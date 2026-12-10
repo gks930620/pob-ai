@@ -23,6 +23,29 @@ sys.path.insert(0, str(HERE.parent.parent / "bridge"))
 from pob_engine import PobEngine  # noqa: E402
 
 
+def drop_outdated(folder: Path, target: Path, skipped: Path) -> None:
+    """Throw away material whose build is now understood differently (another main skill, other damage),
+    so a fix in the engine or in search.lua only costs the builds it touches. Compares with summary.jsonl."""
+    now = {}
+    for line in (folder / "summary.jsonl").open(encoding="utf-8"):
+        r = json.loads(line)
+        now[f'{r["rank"]:05d}'] = r["info"]
+    good, first = [], {}
+    rows = [json.loads(line) for line in target.open(encoding="utf-8") if line.strip()]
+    for r in rows:
+        if r["variant"] == 0:
+            i = now.get(r["rank"], {})
+            first[r["rank"]] = bool(i.get("real")) and i.get("mainSkill") == r["skill"] \
+                and abs(i["mainDps"] - r["dps"]) <= 0.01 * r["dps"]
+    good = [r for r in rows if first.get(r["rank"])]
+    if len(good) < len(rows):
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in good), encoding="utf-8")
+        tmp.replace(target)
+    skipped.unlink(missing_ok=True)
+    print(f"kept {sum(first.values())} of {len(first)} scanned builds", flush=True)
+
+
 def main(league: str, variants: int, limit: int) -> None:
     folder = DATA / league
     out = folder / "학습"
@@ -30,6 +53,7 @@ def main(league: str, variants: int, limit: int) -> None:
     target = out / "scan.jsonl"
     seen = set()
     if target.exists():
+        drop_outdated(folder, target, out / "skipped.txt")
         seen = {json.loads(line)["rank"] for line in target.open(encoding="utf-8") if line.strip()}
     skipped = out / "skipped.txt"
     if skipped.exists():
@@ -47,12 +71,11 @@ def main(league: str, variants: int, limit: int) -> None:
                     engine.load_xml(xml, f.stem)
                     if v == 0:
                         engine.run("search.fight_settings()")
-                        main_skill = json.loads(engine.run("return search.pick_main()"))["skill"]
+                        main_skill = json.loads(engine.run("return search.pick_main()"))
                         # finding the main skill is slow: keep the answer for the other variants
                         xml = engine.export_xml()
-                        worn = [i for i in engine.call("items") if "Swap" not in i["slot"] and "Flask" not in i["slot"]]
                         state = json.loads(engine.run("return search.state()"))
-                        if main_skill in (None, "Default Attack") or len(worn) < 8 or state["dps"] < 1000 or state["ehp"] <= 0:
+                        if not main_skill["real"] or state["ehp"] <= 0:
                             skip.write(f.stem + "\n")
                             skip.flush()
                             break

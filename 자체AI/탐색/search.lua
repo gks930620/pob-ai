@@ -11,9 +11,12 @@ end
 
 local function dpsOf(o)
 	local m = o.Minion
-	local d = (m and (m.CombinedDPS or m.TotalDPS)) or o.CombinedDPS or o.TotalDPS or 0
-	if d ~= d or d == math.huge then return 0 end
-	return d
+	-- some skills hit by themselves and also bring minions (Dominating Blow): the larger of the two counts
+	local best = 0
+	for _, d in ipairs({ o.CombinedDPS or o.TotalDPS or 0, m and (m.CombinedDPS or m.TotalDPS) or 0 }) do
+		if d == d and d ~= math.huge and d > best then best = d end
+	end
+	return best
 end
 
 local function ehpOf(o)
@@ -62,52 +65,95 @@ function search.fight_settings()
 	recalc()
 end
 
--- Imported characters arrive with whichever gem group came first as "main", and a minion with its
--- first attack selected (Herald of Agony's crawler: Mortar, 49 thousand, instead of Tail Spike, 5.7 million).
--- Try every group, every active skill in it and every attack of its minion; keep the one that deals the damage.
-local function minionSrc(g)
-	local a = g.displaySkillList and g.displaySkillList[g.mainActiveSkill or 1]
+-- Which skill is this build about? Asking PoB "which deals the most damage" alone is not enough: a
+-- character that took its gear off, an aura bot or a spectre summoner (the import does not say which
+-- spectre) has no damage PoB can see, and then a movement skill or an on-kill explosion wins.
+--   1st: skills a player invested a main link in (4+ supports); the one with the most damage
+--   2nd: other damage skills, if they deal serious damage (Death's Oath, autobombers)
+--   else: no main skill, and the build is not used for learning or prices
+local MAIN_SUPPORTS, MIN_MAIN, MIN_OTHER = 4, 20000, 100000
+local NEVER = { "Guard", "Warcry", "Mark", "AppliesCurse" }                     -- never the main skill
+local NEVER_NAMED = { ["On Kill Monster Explosion"] = true, ["Default Attack"] = true }
+local HELPERS = { "Travel", "Blink", "Movement", "Golem", "Triggered" }         -- only with a main link
+local GEAR = { "Weapon 1", "Weapon 2", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt" }
+
+local function has(skill, list)
+	for _, t in ipairs(list) do if skill.skillTypes[SkillType[t]] then return true end end
+	return false
+end
+
+local function gearWorn()
+	local n = 0
+	for _, slot in ipairs(GEAR) do
+		local s = build.itemsTab.slots[slot]
+		if s and s.selItemId and s.selItemId ~= 0 then n = n + 1 end
+	end
+	return n
+end
+
+-- Damage of one active skill; for a minion, of its best attack (PoB selects the first: Herald of
+-- Agony's crawler gets Mortar, 49 thousand, instead of Tail Spike, 5.7 million).
+local function tryMain(c, attack)
+	build.mainSocketGroup = c.group
+	local g = build.skillsTab.socketGroupList[c.group]
+	g.mainActiveSkill = c.index
+	recalc()
+	local a = g.displaySkillList and g.displaySkillList[c.index]
 	local s = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player.mainSkill
-	if a and s and s.minion and s.minion.activeSkillList then return a.activeEffect.srcInstance, #s.minion.activeSkillList end
+	if not (a and s and s.minion and s.minion.activeSkillList) then return dpsOf(build.calcsTab.mainOutput) end
+	local src = a.activeEffect.srcInstance
+	if not src then return dpsOf(build.calcsTab.mainOutput) end
+	local best, bestM
+	for m = attack or 1, attack or #s.minion.activeSkillList do
+		src.skillMinionSkill, src.skillMinionSkillCalcs = m, m
+		recalc()
+		local d = dpsOf(build.calcsTab.mainOutput)
+		if not best or d > best then best, bestM = d, m end
+	end
+	return best or 0, bestM
 end
 
 function search.pick_main()
-	-- a Vaal skill is used now and then, not all the time: it is the main skill only when nothing else deals damage
-	local best, bestDps = { build.mainSocketGroup, 1, nil }, -1
-	local vaal, vaalDps = nil, -1
+	recalc()
+	local linked, others, vaal, spectre = {}, {}, {}, nil
 	for i, g in ipairs(build.skillsTab.socketGroupList) do
 		if g.enabled then
-			build.mainSocketGroup = i
-			recalc()
-			for a = 1, math.max(1, #(g.displaySkillList or {})) do
-				g.mainActiveSkill = a
-				recalc()
-				local shown = g.displaySkillList and g.displaySkillList[a]
-				local isVaal = shown and shown.activeEffect.grantedEffect.name:match("^Vaal ") ~= nil
-				local src, attacks = minionSrc(g)
-				for m = 1, attacks or 1 do
-					if src then src.skillMinionSkill, src.skillMinionSkillCalcs = m, m recalc() end
-					local d = dpsOf(build.calcsTab.mainOutput)
-					if isVaal then
-						if d > vaalDps then vaal, vaalDps = { i, a, src and m }, d end
-					elseif d > bestDps then best, bestDps = { i, a, src and m }, d end
+			for a, s in ipairs(g.displaySkillList or {}) do
+				local name = s.activeEffect.grantedEffect.name
+				local c = { group = i, index = a, name = name, supports = #(s.supportList or {}) }
+				if not has(s, NEVER) and not NEVER_NAMED[name] then
+					if name:match("^Vaal ") then vaal[#vaal + 1] = c
+					elseif c.supports >= MAIN_SUPPORTS then
+						linked[#linked + 1] = c
+						if name:match("^Raise Spectre") then spectre = c end
+					elseif not has(s, HELPERS) or (s.skillTypes[SkillType.Triggered] and g.source) then
+						others[#others + 1] = c
+					end
 				end
 			end
 		end
 	end
-	if bestDps <= 0 and vaal and vaalDps > 0 then best = vaal end
-	build.mainSocketGroup = best[1]
-	local g = build.skillsTab.socketGroupList[best[1]]
-	if g then
-		g.mainActiveSkill = best[2]
-		recalc()
-		local src = minionSrc(g)
-		if src and best[3] then src.skillMinionSkill, src.skillMinionSkillCalcs = best[3], best[3] end
+	local function best(list, floor)
+		local top
+		for _, c in ipairs(list) do
+			c.dps, c.attack = tryMain(c)
+			if c.dps >= floor and (not top or c.dps > top.dps) then top = c end
+		end
+		return top
 	end
-	recalc()
-	local skill = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player.mainSkill
-	return dkjson.encode({ group = best[1], skill = skill and skill.activeEffect.grantedEffect.name or nil,
-		minionSkill = skill and skill.minion and skill.minion.mainSkill and skill.minion.mainSkill.activeEffect.grantedEffect.name or nil })
+	-- a Vaal skill is used now and then, so it comes last
+	local main = best(linked, MIN_MAIN)
+	local known = main ~= nil
+	if not main and spectre then main = spectre end
+	if not main then
+		main = best(others, MIN_OTHER) or best(vaal, MIN_OTHER)
+		known = main ~= nil
+	end
+	if main then tryMain(main, main.attack) else build.mainSocketGroup = 1 recalc() end
+	local worn = gearWorn()
+	return dkjson.encode({ group = main and main.group, skill = main and main.name,
+		minionSkill = main and main.attack and build.calcsTab.mainEnv.player.mainSkill.minion.mainSkill.activeEffect.grantedEffect.name or nil,
+		dps = known and dpsOf(build.calcsTab.mainOutput) or 0, worn = worn, real = known and worn >= 8 })
 end
 
 function search.state()
