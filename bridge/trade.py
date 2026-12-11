@@ -118,8 +118,15 @@ def _local_names(realm: str) -> dict[str, dict]:
                 names.setdefault((a.get("name") or a["type"]).lower(), b)
                 if not a.get("name"):
                     names.setdefault(("type:" + a["type"]).lower(), b)
+    for k in list(names):  # "Mjolner" finds "Mjölner"
+        names.setdefault(_plain(k), names[k])
     _memory[key] = (time.time(), names)
     return names
+
+
+def _plain(text: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
 
 
 def find_stats(query: str, limit: int = 15) -> list[dict]:
@@ -168,13 +175,15 @@ def _summary(item: dict) -> dict:
 
 def price(name: str | None = None, base: str | None = None, stats: list | None = None, realm: str | None = None,
           league: str | None = None, limit: int = 10, online: bool = True, corrupted: bool | None = None,
-          min_links: int | None = None, details: bool = False) -> dict:
+          min_links: int | None = None, details: bool = False, foulborn: bool | None = None) -> dict:
     realm = _realm(realm)
     league = league or current_league(realm)
     names = _local_names(realm)
     query: dict = {"status": {"option": "online" if online else "any"}}
     if name:
-        entry = names.get(name.lower())
+        if name.lower().startswith("foulborn "):  # the site files these under the plain name
+            name, foulborn = name[9:], True
+        entry = names.get(name.lower()) or names.get(_plain(name.lower()))
         if not entry:
             raise TradeError(f"{name!r} is not an item the trade site knows (use the exact English name).")
         if entry.get("name"):
@@ -197,6 +206,8 @@ def price(name: str | None = None, base: str | None = None, stats: list | None =
     misc, sockets = {}, {}
     if corrupted is not None:
         misc["corrupted"] = {"option": "true" if corrupted else "false"}
+    if foulborn is not None:
+        misc["mutated"] = {"option": "true" if foulborn else "false"}
     if min_links:
         sockets["links"] = {"min": min_links}
     if misc or sockets:

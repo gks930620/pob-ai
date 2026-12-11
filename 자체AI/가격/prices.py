@@ -84,11 +84,13 @@ def unique_names(rows: list[dict]) -> list[str]:
 
 
 def rates(realm: str, league: str) -> None:
-    for cur in ("divine", "exalted"):
+    # cheap items are often listed for other orbs; without their worth the listing is lost
+    for cur in ("divine", "exalted", "alch", "vaal", "fusing", "chance", "regal", "gcp", "chrome",
+                "jewellers", "alt", "scour", "annul", "mirror"):
         r = trade.currency_rate(cur, "chaos", realm=realm, league=league)
         if r.get("rate"):
             TO_CHAOS[cur] = r["rate"]
-    print(f"  rates: 1 divine = {TO_CHAOS.get('divine', '?')} chaos, 1 exalted = {TO_CHAOS.get('exalted', '?')} chaos")
+    print("  rates in chaos: " + ", ".join(f"{k} {v:g}" for k, v in TO_CHAOS.items()), flush=True)
 
 
 def price_uniques(league: str, realm: str) -> None:
@@ -234,7 +236,19 @@ def price_builds(league: str, realm: str) -> None:
 # ---------------------------------------------------------------------------
 CATEGORY = {"Helm": "armour.helmet", "BodyArmour": "armour.chest", "Gloves": "armour.gloves",
             "Boots": "armour.boots", "Belt": "accessory.belt", "Ring": "accessory.ring",
-            "Ring2": "accessory.ring", "Amulet": "accessory.amulet"}
+            "Ring2": "accessory.ring", "Amulet": "accessory.amulet",
+            # weapons and off hands are asked for by their base, which says more than a category
+            "Weapon": None, "Offhand": None}
+VERSION = "v2"   # rare questions of an older kind are not reused
+# Modifiers that make a rare item dear. A buyer looks for these first; life and resistances come after.
+VALUABLE = re.compile(r"to Level of|Critical Strike|Suppress Spell|Damage over Time Multiplier|"
+                      r"increased (Attack|Cast) Speed|to maximum (Fire|Cold|Lightning|Chaos|all Elemental) Resistance|"
+                      r"increased maximum (Life|Energy Shield)|increased Spell Damage|increased Physical Damage|"
+                      r"^Adds # to #|Socketed Skills deal|Reservation Efficiency|"
+                      r"^Minions (have|deal)|Penetrate|with Attack Skills|additional (Arrow|Projectile)|"
+                      r"increased Elemental Damage$|Physical Damage Reduction|"
+                      r"maximum number of|Gain #% of")
+MARKUP = re.compile(r"\[(?:[^|\]]*\|)?([^\]]*)\]")
 # what the trade site adds up itself ("pseudo" stats), and the least that counts as worth asking for
 PSEUDO = {"life": ("pseudo.pseudo_total_life", 40), "res": ("pseudo.pseudo_total_elemental_resistance", 30),
           "chaos": ("pseudo.pseudo_total_chaos_resistance", 15), "es": ("pseudo.pseudo_total_energy_shield", 30),
@@ -265,15 +279,49 @@ def rare_profile(item: dict) -> dict:
     return {k: (v * 85 // 100) // 10 * 10 for k, v in got.items() if v >= PSEUDO[k][1]}
 
 
+def mod_text(m) -> str:
+    """'+1 to [Strength|Strength]' -> '+1 to Strength'."""
+    return MARKUP.sub(r"\1", m.get("description") if isinstance(m, dict) else m)
+
+
+def valuable_mods(item: dict, weapon: bool) -> list[tuple[str, int]]:
+    """(trade filter id, least value to ask for) of the dear modifiers, strongest kinds first."""
+    out = []
+    for m in (item.get("explicitMods") or []) + (item.get("fracturedMods") or []):
+        if isinstance(m, dict) and (m.get("flags") or {}).get("crafted"):
+            continue          # crafted modifiers are cheap to add, a buyer does not pay for them
+        text = mod_text(m)
+        nums = [float(x) for x in trade.NUM.findall(text)]
+        shape = trade.NUM.sub("#", text)
+        if "\n" in text or not nums or not VALUABLE.search(shape):
+            continue
+        want = shape.replace("+#", "#").lower()
+        hits = [h for h in trade.find_stats(shape, 60) if h["kind"] == "explicit"
+                and h["text"].replace("+#", "#").replace(" (Local)", "").lower() == want]
+        # a weapon's own damage and speed lines are filed as "(Local)"
+        hits.sort(key=lambda h: ("(Local)" in h["text"]) != weapon)
+        if not hits:
+            continue
+        v = sum(abs(x) for x in nums[:2]) / min(len(nums), 2)
+        least = int(v) if v < 5 else int(v * 0.8)
+        if hits[0]["id"] not in dict(out):
+            out.append((hits[0]["id"], least))
+    return out[:5]
+
+
 def rare_items(league: str, limit: int):
     folder = DATA / league
+    # only builds the price list shows: a main skill and gear on
+    wanted = {int(r["rank"]) for r in builds(league) if r["info"].get("mainSkill") and r["info"].get("worn", 0) >= 8}
     done = 0
     for raw in sorted((folder / "raw").glob("*.json")):
         if done >= limit:
             break
+        if int(raw.stem) not in wanted:
+            continue
         d = json.loads(raw.read_text(encoding="utf-8"))
         items = [i for i in (d.get("items") or {}).get("items", []) if i.get("frameType") == 2 and i.get("inventoryId") in CATEGORY]
-        if len(items) < 3:
+        if not items:
             continue
         done += 1
         yield raw.stem, items
@@ -288,21 +336,37 @@ def price_rares(league: str, realm: str, limit: int) -> None:
     site = trade.REALMS[realm]
     market = trade.current_league(realm) if league == "Covens" else league
     rates(realm, market)
+    table["_rates"] = {"time": time.time(), **TO_CHAOS}
     asked = 0
     for rank, items in rare_items(league, limit):
         rows = []
         for it in items:
             prof = rare_profile(it)
-            cat = CATEGORY[it["inventoryId"]]
-            sig = cat + "|" + ",".join(f"{k}{v}" for k, v in sorted(prof.items()))
-            rows.append({"slot": it["inventoryId"], "sig": sig})
-            if not prof or (sig in table and time.time() - table[sig]["time"] < FRESH):
+            slot = it["inventoryId"]
+            weapon = CATEGORY[slot] is None
+            dear = valuable_mods(it, weapon)
+            what = it.get("baseType") if weapon else CATEGORY[slot]
+            if not what:
+                continue
+            sig = "|".join([VERSION, what, ",".join(f"{k}{v}" for k, v in sorted(prof.items())),
+                            ",".join(f"{k}>{v}" for k, v in sorted(dear))])
+            rows.append({"slot": slot, "sig": sig})
+            if (not prof and not dear) or (sig in table and time.time() - table[sig]["time"] < FRESH):
                 continue
             # the three strongest numbers are enough to say what kind of item it is
-            strongest = sorted(prof.items(), key=lambda kv: -kv[1] / PSEUDO[kv[0]][1])[:3]
-            query = {"status": {"option": "any"},
-                     "filters": {"type_filters": {"filters": {"category": {"option": cat}, "rarity": {"option": "rare"}}}},
-                     "stats": [{"type": "and", "filters": [{"id": PSEUDO[k][0], "value": {"min": v}} for k, v in strongest]}]}
+            strongest = sorted(prof.items(), key=lambda kv: -kv[1] / PSEUDO[kv[0]][1])[:3 if not dear else 2]
+            kind = {"type": trade._local_names(realm).get("type:" + what.lower(), {}).get("type", what)} if weapon \
+                else {"filters": {"category": {"option": what}}}
+            groups = [{"type": "and", "filters": [{"id": PSEUDO[k][0], "value": {"min": v}} for k, v in strongest]}]
+            if dear:   # most of the dear modifiers, not all: an exact twin is rarely for sale
+                groups.append({"type": "count", "value": {"min": max(1, len(dear) - 1)},
+                               "filters": [{"id": i, "value": {"min": v}} for i, v in dear]})
+            query = {"status": {"option": "any"}, "stats": groups,
+                     "filters": {"type_filters": {"filters": {"rarity": {"option": "rare"}}}}}
+            if weapon:
+                query["type"] = kind["type"]
+            else:
+                query["filters"]["type_filters"]["filters"]["category"] = kind["filters"]["category"]
             try:
                 found = paced_request(f"{site}/api/trade/search/{urllib.parse.quote(market)}",
                                       {"query": query, "sort": {"price": "asc"}})
