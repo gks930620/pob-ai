@@ -64,6 +64,10 @@ PACES: dict[str, Pace] = {}  # one per limit the site names (X-Rate-Limit-Policy
 POLICY: dict[str, str] = {}  # which limit each kind of address falls under, learned from answers
 
 
+# the site closed (maintenance) or no internet: wait longer and longer, about 9 hours in all
+OUTAGE = [30, 120, 300, 900] + [1800] * 17
+
+
 def get(url: str, pace: Pace):
     """JSON of the address, or None when the character is private or gone.
 
@@ -71,7 +75,8 @@ def get(url: str, pace: Pace):
     paced by the limit the site itself names for it. If two kinds share a limit they share
     the pace, because they then share the name."""
     kind = url.split("?")[0]
-    for attempt in range(4):
+    slowed = down = 0
+    while slowed < 4:
         pace = PACES.get(POLICY.get(kind, ""), pace)
         pace.wait()
         req = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "application/json"})
@@ -86,17 +91,20 @@ def get(url: str, pace: Pace):
                 print(f"  the site asked for a pause of {rest}s", flush=True)
                 time.sleep(rest + 5)
                 pace.floor *= 1.5
+                slowed += 1
                 continue
             if ex.code in (403, 404):
                 return None
-            if ex.code >= 500 and attempt < 3:
-                time.sleep(30)
-                continue
-            raise
-        except (urllib.error.URLError, TimeoutError):
-            if attempt == 3:
+            if ex.code < 500 or down >= len(OUTAGE):
                 raise
-            time.sleep(30)
+            reason = f"error {ex.code}"
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as ex:
+            if down >= len(OUTAGE):
+                raise
+            reason = str(ex)[:80]
+        print(f"  the site does not answer ({reason}); next try in {OUTAGE[down]}s", flush=True)
+        time.sleep(OUTAGE[down])
+        down += 1
     return None
 
 
