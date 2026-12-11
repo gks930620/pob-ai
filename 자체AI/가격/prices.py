@@ -143,6 +143,16 @@ def budget(chaos: float, divine: float) -> str:
     return "초고자본 (150 디바인 이상)"
 
 
+UNKNOWN = "모름 (값을 모르는 아이템이 있음)"
+
+
+def at_least(chaos: float, divine: float, unknown: int) -> str:
+    """A price cell: what is known, and how many items are not in it. Never 0 for "not known"."""
+    if not unknown:
+        return f"{chaos / divine:,.1f}"
+    return "모름" if chaos <= 0 else f"{chaos / divine:,.1f} + 모름 {unknown}개"
+
+
 def price_builds(league: str, realm: str) -> None:
     out = DATA / league / "가격"
     table = json.loads((out / f"uniques_{realm}.json").read_text(encoding="utf-8"))
@@ -178,25 +188,37 @@ def price_builds(league: str, realm: str) -> None:
                     rare_total += p
                     rare_priced += 1
         total_all = total + rare_total
-        rows.append({"rank": r["rank"], "skill": r["info"].get("mainSkill"), "asc": r["tree"].get("ascendancy") or r["class"],
+        rare_unknown = rare if rare_priced is None else len(rare_builds[r["rank"]]) - rare_priced
+        # with something unpriced the sum is only a floor: it can prove a build dear, never cheap
+        unknown = len(missing) + rare_unknown
+        group = budget(total_all, divine)
+        if unknown and total_all / divine < 150:
+            group = UNKNOWN
+        rows.append({"unknown": unknown, "rare_unknown": rare_unknown, "rank": r["rank"], "skill": r["info"].get("mainSkill"), "asc": r["tree"].get("ascendancy") or r["class"],
                      "chaos": round(total_all), "unique_chaos": round(total), "rare_chaos": round(rare_total),
-                     "rare_priced": rare_priced, "group": budget(total_all, divine), "varies": varies, "missing": missing, "rare": rare})
+                     "rare_priced": rare_priced, "group": group, "varies": varies, "missing": missing, "rare": rare})
     (out / f"builds_{realm}.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
 
     lines = [f"# 빌드 가격 ({'한국 서버' if realm == 'kakao' else '글로벌 서버'} 거래소 기준)", "",
              f"1 디바인 = {divine:g} 카오스. 고유 아이템 값에, 어림한 희귀 방어구·장신구 값을 더했습니다. "
-             "희귀 무기와 주얼, 젬 값은 아직 들어 있지 않습니다.", ""]
+             "희귀 무기와 주얼, 젬 값은 아직 들어 있지 않아서 합계는 모두 '최소'입니다. "
+             "값을 모르는 아이템은 0으로 치지 않고 '모름'으로 적었습니다.", ""]
     groups: dict[str, list] = {}
     for r in rows:
         groups.setdefault(r["group"], []).append(r)
     lines += ["## 자본별 빌드 수", "", "| 구분 | 빌드 수 |", "|---|---|"]
-    for g in ("저자본 (5 디바인 미만)", "중자본 (5~30 디바인)", "고자본 (30~150 디바인)", "초고자본 (150 디바인 이상)"):
+    for g in ("저자본 (5 디바인 미만)", "중자본 (5~30 디바인)", "고자본 (30~150 디바인)", "초고자본 (150 디바인 이상)", UNKNOWN):
         lines.append(f"| {g} | {len(groups.get(g, []))} |")
     lines += ["", "## 빌드별 (디바인)", "", "| 순위 | 주 스킬 | 전직 | 합계 | 고유 | 희귀 | 옵션 따라 값이 다른 것 |", "|---|---|---|---|---|---|---|"]
     for r in sorted(rows, key=lambda r: r["chaos"]):
-        rare = f"{r['rare_chaos'] / divine:,.1f}" if r["rare_priced"] is not None else "아직"
-        lines.append(f"| {r['rank']} | {r['skill']} | {r['asc']} | {r['chaos'] / divine:,.1f} | "
-                     f"{r['unique_chaos'] / divine:,.1f} | {rare} | {', '.join(r['varies']) or '-'} |")
+        known = "모름" if r["unknown"] else "최소 0.1 디바인 미만"
+        if r["chaos"] / divine >= 0.05:
+            known = f"최소 {r['chaos'] / divine:,.1f} 디바인"
+        unique = at_least(r["unique_chaos"], divine, len(r["missing"]))
+        rare = at_least(r["rare_chaos"], divine, r["rare_unknown"])
+        total = "모름" if r["unknown"] and r["chaos"] <= 0 else known
+        lines.append(f"| {r['rank']} | {r['skill']} | {r['asc']} | {total} | {unique} | {rare} | "
+                     f"{', '.join(r['varies']) or '-'} |")
     names = [(n, e) for n, e in table.items() if not n.startswith("_")]
     scarce = sorted((e.get("listed", 0), n) for n, e in names if "listed" in e and e["listed"] < 5)
     lines += ["", "## 구하기 어려운 고유 아이템 (등록된 매물 5개 미만, 접속 안 한 판매자 포함)", ""]

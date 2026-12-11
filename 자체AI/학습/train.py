@@ -206,6 +206,7 @@ def evaluate(model, V, P, train, test, seed) -> str:
             for i in r["alloc"]:
                 pop_asc[(r["ascendancy"], i)] += 1
                 pop_all[i] += 1
+    everyone = max(sum(seen_asc.values()), 1)
     rng = random.Random(seed + 1)
     ids = list(V["node"].index)                       # node ids as text
     num = torch.tensor([V["node"](i) for i in ids])
@@ -222,7 +223,7 @@ def evaluate(model, V, P, train, test, seed) -> str:
             h = model.build(*build_tensors([r], V, [[V["node"](i) for i in keep]]))
             score = model.wants(h.expand(len(num), -1), num, torch.tensor([P.want(r["ascendancy"], i) for i in ids]))
             seen = max(seen_asc.get(r["ascendancy"], 0), 1)
-            base = torch.tensor([pop_asc.get((r["ascendancy"], int(i)), 0) / seen + 0.01 * pop_all.get(int(i), 0) for i in ids])
+            base = torch.tensor([pop_asc.get((r["ascendancy"], int(i)), 0) / seen + 0.01 * pop_all.get(int(i), 0) / everyone for i in ids])
             block = torch.tensor([i in kept for i in ids])
             score[block] = -1e9; base[block] = -1e9
             k = len(hidden) * 2
