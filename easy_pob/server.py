@@ -45,6 +45,7 @@ ALLOWED = {
     "easy_state", "easy_config", "easy_set_config", "easy_tree", "easy_node", "easy_node_gain", "easy_toggle_node",
     "easy_undo", "easy_classes", "easy_set_level", "easy_set_flask", "easy_find_gems", "easy_find_uniques",
     "equip_item", "unequip", "set_class", "reset_tree", "set_main_skill", "main_skill_options",
+    "easy_find_bases", "easy_find_mods", "easy_make_rare",
     "add_group", "remove_group", "set_group", "add_gem", "replace_gem", "remove_gem", "set_gem",
 }
 
@@ -55,12 +56,37 @@ def start_engine() -> None:
         e = PobEngine()
         e._set_global("EASY_BRIDGE_DIR", (ROOT / "bridge").as_posix())
         e.run((HERE / "easy.lua").read_text(encoding="utf-8"), name="easy.lua")
+        if SEARCH.exists():  # own AI: the tree search (the trained model is optional, see advisor())
+            e.run(SEARCH.read_text(encoding="utf-8"), name="search.lua")
         e.new()  # an empty build, so the class list is there before anything is opened
         ENGINE = e
     except Exception as ex:  # shown on the page instead of a blank screen
         STATE["error"] = f"{type(ex).__name__}: {ex}"
         traceback.print_exc()
     STATE["starting"] = False
+
+
+OWN_AI = ROOT / "자체AI"
+SEARCH = OWN_AI / "탐색" / "search.lua"
+GOALS = {"balance": (1.0, 1.0), "dps": (1.0, 0.3), "tank": (0.3, 1.0)}
+_advisor: object = None   # None = not tried yet, False = not available
+
+
+def advisor():
+    """The trained model, when this PC has one (자체AI/data/<league>/학습/model.pt) and PyTorch to run it.
+    Without it the search still works: it then relies on PoB's numbers alone."""
+    global _advisor
+    if _advisor is None:
+        _advisor = False
+        models = sorted((OWN_AI / "data").glob("*/학습/model.pt"), key=lambda f: -f.stat().st_mtime) if (OWN_AI / "data").is_dir() else []
+        if models:
+            try:
+                sys.path.insert(0, str(OWN_AI / "학습"))
+                from advisor import Advisor
+                _advisor = Advisor(models[0])
+            except Exception as ex:
+                say(f"학습한 모델 없이 탐색만 합니다 ({type(ex).__name__}: {str(ex)[:120]})")
+    return _advisor or None
 
 
 def locked_start() -> None:
@@ -174,6 +200,31 @@ def api(fn: str, args: list) -> object:
         trash.mkdir(exist_ok=True)
         path.replace(trash / f"{path.stem}_{int(time.time())}.xml")  # moved aside, not destroyed
         return True
+    if fn == "ai_info":
+        return {"search": SEARCH.exists(), "model": advisor() is not None}
+    if fn == "ai_round":
+        if not SEARCH.exists():
+            raise RuntimeError("자체 AI 폴더(자체AI/탐색)가 없습니다.")
+        w = GOALS.get(args[0] if args else "balance", GOALS["balance"])
+        a = advisor()
+        if a:
+            try:
+                a.advise(e)
+            except Exception as ex:   # a build the model cannot read: search without it
+                say(f"모델 조언 실패: {str(ex)[:150]}")
+                e.call("easy_ai_advise")
+        else:
+            e.call("easy_ai_advise")
+        r = e.call("easy_ai_round", w[0], w[1])
+        if isinstance(r, dict) and r.get("error"):
+            raise RuntimeError(r["error"])
+        r["model"] = a is not None
+        return r
+    if fn == "price":
+        import trade
+        r = trade.price(name=args[0], realm="kakao", limit=10, online=False)
+        rate = trade.currency_rate("divine", "chaos", realm="kakao").get("rate")
+        return {"listed": r.get("totalListings"), "cheapest": r.get("cheapest"), "divine": rate, "url": r.get("url")}
     if fn == "code":
         return {"code": e.export_code()}
     if fn not in ALLOWED:
@@ -192,11 +243,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):  # quiet
         pass
 
-    def send(self, code: int, body: bytes, ctype: str) -> None:
+    def send(self, code: int, body: bytes, ctype: str, cache: bool = False) -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "max-age=86400" if cache else "no-store")
         self.end_headers()
         self.wfile.write(body)
 
@@ -216,6 +267,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             body = json.dumps({"ready": ENGINE is not None, "error": STATE["error"], "loaded": STATE["loaded"]})
             return self.send(200, body.encode(), "application/json")
+        if path.startswith("/treeart/"):
+            # node pictures: PoB's own sprite sheets, read from its folder
+            parts = path.split("/")
+            art = (ROOT / "pob" / "src" / "TreeData" / parts[2] / parts[3]).resolve() if len(parts) == 4 else None
+            if art and art.is_relative_to((ROOT / "pob" / "src" / "TreeData").resolve()) and art.is_file():
+                return self.send(200, art.read_bytes(), {".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}.get(art.suffix, "application/octet-stream"), cache=True)
+            return self.send(404, b"not found", "text/plain")
         file = (WEB / (path.lstrip("/") or "index.html")).resolve()
         if not file.is_relative_to(WEB.resolve()) or not file.is_file():
             return self.send(404, b"not found", "text/plain")
@@ -230,7 +288,7 @@ class Handler(BaseHTTPRequestHandler):
                 out = {"ok": True, "result": api(req.get("fn", ""), req.get("args") or [])}
                 if req.get("state") and STATE["loaded"]:
                     out["state"] = ENGINE.call("easy_state")
-        except (RuntimeError, LuaError) as ex:
+        except (RuntimeError, LuaError, OSError) as ex:
             out = {"ok": False, "error": str(ex)[:400]}
         except Exception as ex:
             traceback.print_exc()

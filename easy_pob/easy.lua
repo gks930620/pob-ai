@@ -65,7 +65,7 @@ local function itemInfo(item)
 			if l.line and (not l.variantList or item:CheckModLineVariant(l)) then
 				local k = kind
 				if l.crafted then k = "crafted" elseif l.fractured then k = "fractured" end
-				t_insert(lines, { t = T(l.line), k = k })
+				t_insert(lines, { t = T(l.line), k = k, e = l.line })
 			end
 		end
 	end
@@ -78,7 +78,7 @@ local function itemInfo(item)
 	return {
 		name = title and T(title) or T(item.baseName or item.name),
 		base = title and T(item.baseName) or nil,
-		en = item.name,
+		en = item.name, titleEn = title, baseEn = item.baseName,
 		rarity = item.rarity,
 		type = item.type,
 		quality = item.quality,
@@ -186,8 +186,8 @@ function bridge.easy_state()
 	local jewels = {}
 	for _, slot in ipairs(build.itemsTab.orderedSlots) do
 		local item = build.itemsTab.items[slot.selItemId]
-		if slot.nodeId and item then
-			t_insert(jewels, { slot = slot.slotName, node = slot.nodeId, item = itemInfo(item),
+		if slot.nodeId and (item or spec.allocNodes[slot.nodeId]) then
+			t_insert(jewels, { slot = slot.slotName, node = slot.nodeId, item = item and itemInfo(item) or nil,
 				allocated = spec.allocNodes[slot.nodeId] ~= nil })
 		end
 	end
@@ -266,7 +266,8 @@ local function nodeGeo(node)
 	local sd = {}
 	for _, line in ipairs(node.sd or {}) do t_insert(sd, T(line)) end
 	return { id = node.id, x = math.floor(node.x or 0), y = math.floor(node.y or 0), k = KIND[node.type] or 0,
-		n = T(node.dn or ""), s = sd, l = links, a = node.ascendancyName, st = node.startArt and true or nil }
+		n = T(node.dn or ""), s = sd, l = links, a = node.ascendancyName, st = node.startArt and true or nil,
+		ic = node.icon, g = node.g, o = node.o, an = node.angle }
 end
 
 function bridge.easy_tree()
@@ -276,7 +277,22 @@ function bridge.easy_tree()
 			t_insert(nodes, nodeGeo(node))
 		end
 	end
-	return { version = build.spec.treeVersion, nodes = nodes, ascendancy = build.spec.curAscendClassName }
+	local tree = build.spec.tree
+	local groups = {}
+	for id, g in pairs(tree.groups) do groups[tostring(id)] = { math.floor(g.x), math.floor(g.y) } end
+	-- where each node picture sits in PoB's own sprite sheets (the files are in pob/src/TreeData)
+	local art = {}
+	for _, kind in ipairs({ "normalActive", "normalInactive", "notableActive", "notableInactive", "keystoneActive", "keystoneInactive",
+		"mastery", "masteryInactive", "masteryConnected", "masteryActiveSelected" }) do
+		local sheet = tree.sprites[kind]
+		if sheet and sheet.coords then
+			local coords = {}
+			for icon, c in pairs(sheet.coords) do coords[icon] = { c.x, c.y, c.w, c.h } end
+			art[kind] = { file = (sheet.filename or ""):match("([^/]+)%?") or (sheet.filename or ""):match("([^/]+)$"), coords = coords }
+		end
+	end
+	return { version = build.spec.treeVersion, nodes = nodes, ascendancy = build.spec.curAscendClassName,
+		groups = groups, radii = tree.orbitRadii, art = art }
 end
 
 function bridge.easy_node(id)
@@ -445,4 +461,119 @@ function bridge.easy_find_uniques(query, slotName)
 	local out = {}
 	for i = 1, math.min(#res, 40) do out[i] = res[i] end
 	return { total = #res, items = out }
+end
+
+
+-- ---------------------------------------------------------------------------
+-- Rare items: a base and modifiers picked from a list
+-- ---------------------------------------------------------------------------
+local SLOT_TYPES = { Helmet = { "Helmet" }, ["Body Armour"] = { "Body Armour" }, Gloves = { "Gloves" }, Boots = { "Boots" },
+	Amulet = { "Amulet" }, ["Ring 1"] = { "Ring" }, ["Ring 2"] = { "Ring" }, Belt = { "Belt" } }
+
+function bridge.easy_find_bases(query, slotName)
+	local q, res = (query or ""):lower(), {}
+	local slot = build.itemsTab.slots[slotName]
+	local types = SLOT_TYPES[slotName]
+	for name, base in pairs(build.data.itemBases) do
+		local ko = T(name)
+		local fits = false
+		if types then
+			for _, t in ipairs(types) do fits = fits or base.type == t end
+		elseif slotName:find("^Flask") then fits = base.type == "Flask"
+		elseif slot and slot.nodeId then fits = base.type == "Jewel"
+		elseif slotName == "Weapon 1" then fits = base.weapon ~= nil
+		elseif slotName == "Weapon 2" then fits = base.weapon ~= nil or base.type == "Shield" or base.type == "Quiver"
+		end
+		if fits and not base.hidden and (q == "" or name:lower():find(q, 1, true) or ko:lower():find(q, 1, true)) then
+			t_insert(res, { name = ko, en = name, level = base.req and base.req.level or 0, type = T(base.subType or base.type),
+				implicit = base.implicit })
+		end
+	end
+	table.sort(res, function(a, b) if a.level ~= b.level then return a.level > b.level end return a.name < b.name end)
+	local out = {}
+	for i = 1, math.min(#res, 40) do out[i] = res[i] end
+	return { total = #res, bases = out }
+end
+
+-- "+(175-189) to maximum Life" -> "+189 to maximum Life" (the best roll)
+local function best(line)
+	return (line:gsub("%((%-?[%d%.]+)%-(%-?[%d%.]+)%)", "%2"))
+end
+
+function bridge.easy_find_mods(query, baseName)
+	local q = (query or ""):lower()
+	local base = build.data.itemBases[baseName]
+	local tags = base and base.tags or {}
+	local seen, res = {}, {}
+	for id, mod in pairs(data.itemMods.Item) do
+		if mod.type == "Prefix" or mod.type == "Suffix" then
+			local ok = false
+			for i, key in ipairs(mod.weightKey or {}) do
+				if tags[key] or key == "default" then
+					ok = (mod.weightVal[i] or 0) > 0
+					break
+				end
+			end
+			if ok then
+				local en = best(table.concat(mod, "\n"))
+				local ko = T(en)
+				if ko == en and en:find("\n") then
+					local parts = {}
+					for line in (en .. "\n"):gmatch("([^\n]*)\n") do t_insert(parts, T(line)) end
+					ko = table.concat(parts, " / ")
+				end
+				if (q == "" or en:lower():find(q, 1, true) or ko:lower():find(q, 1, true)) then
+					-- one entry per kind of modifier: its highest tier
+					local old = seen[mod.group]
+					if not old or (mod.level or 0) > old.level then
+						seen[mod.group] = { name = ko, en = en, level = mod.level or 0, kind = mod.type == "Prefix" and "접두" or "접미" }
+					end
+				end
+			end
+		end
+	end
+	for _, m in pairs(seen) do t_insert(res, m) end
+	table.sort(res, function(a, b) return a.name < b.name end)
+	local out = {}
+	for i = 1, math.min(#res, 60) do out[i] = res[i] end
+	return { total = #res, mods = out }
+end
+
+function bridge.easy_make_rare(slotName, baseName, lines, name)
+	local base = build.data.itemBases[baseName]
+	if not base then return { error = "없는 종류입니다" } end
+	local text = { "Rarity: RARE", name ~= "" and name or "New Item", baseName }
+	local implicits = {}
+	if base.implicit then
+		for line in (base.implicit .. "\n"):gmatch("([^\n]*)\n") do if line ~= "" then t_insert(implicits, line) end end
+	end
+	t_insert(text, "Implicits: " .. #implicits)
+	for _, l in ipairs(implicits) do t_insert(text, l) end
+	for _, l in ipairs(lines or {}) do
+		for line in (l .. "\n"):gmatch("([^\n]*)\n") do if line ~= "" then t_insert(text, line) end end
+	end
+	return bridge.equip_item(table.concat(text, "\n"), slotName)
+end
+
+-- ---------------------------------------------------------------------------
+-- Own AI: one round of the tree search from 자체AI/탐색/search.lua
+-- (takes out the points that matter least, spends them where PoB's score rises most)
+-- ---------------------------------------------------------------------------
+function bridge.easy_ai_round(dpsWeight, ehpWeight)
+	if not search then return { error = "자체 AI(자체AI/탐색/search.lua)를 찾지 못했습니다" } end
+	local dkjson = require "dkjson"
+	local r = dkjson.decode(search.round(dpsWeight, ehpWeight, 5, 6))
+	if r.error then return { error = "점수를 낼 수 없습니다. 주 스킬과 장비가 있는지 확인하세요." } end
+	local function names(list)
+		local out = {}
+		for i, n in ipairs(list or {}) do out[i] = T(n) end
+		return out
+	end
+	r.removed, r.added = names(r.removed), names(r.added)
+	return r
+end
+
+function bridge.easy_ai_advise(protectJson, shortlistJson, tasteJson)
+	if search then search.advise(protectJson, shortlistJson, tasteJson) end
+	return true
 end

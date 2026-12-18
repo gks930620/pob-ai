@@ -36,6 +36,13 @@ function big(v) {
   if (a >= 1e4) return (v / 1e4).toLocaleString("ko-KR", { maximumFractionDigits: 1 }) + "만";
   return Math.round(v).toLocaleString("ko-KR");
 }
+let ICONS = {};
+fetch("icons.json").then(r => r.ok ? r.json() : {}).then(j => { ICONS = j; if (S) render(); }).catch(() => {});
+function itemIcon(item) {
+  if (!item) return null;
+  return (item.titleEn && ICONS["u:" + item.titleEn.replace("Foulborn ", "")]) || ICONS["b:" + item.baseEn] || null;
+}
+function img(src, cls) { const i = el("img", cls); i.src = src; i.loading = "lazy"; i.referrerPolicy = "no-referrer"; i.onerror = () => i.remove(); return i; }
 const n0 = v => v == null ? "-" : Math.round(v).toLocaleString("ko-KR");
 
 // ---------------------------------------------------------------- start
@@ -228,8 +235,12 @@ function slotCard(s) {
   if (s.item && s.item.sockets.length) lab.append(el("span", null, "홈 " + s.item.sockets.length));
   d.append(lab);
   if (s.item) {
-    d.append(el("div", "nm " + s.item.rarity, s.item.name));
-    if (s.item.base) d.append(el("div", "bs", s.item.base));
+    const row = el("div", "itrow"), txt = el("div");
+    const ic = itemIcon(s.item);
+    if (ic) row.append(img(ic, "iticon"));
+    txt.append(el("div", "nm " + s.item.rarity, s.item.name));
+    if (s.item.base) txt.append(el("div", "bs", s.item.base));
+    row.append(txt); d.append(row);
   } else d.append(el("div", "dim", "비어 있음"));
   d.append(gemChips(s.slot));
   d.onclick = () => { selSlot = s.slot; showTab("slot"); render(); };
@@ -260,10 +271,10 @@ function renderGear() {
   }
   g.append(fl);
   if (S.jewels.length) {
-    g.append(el("div", "sectionTitle", "주얼"));
+    g.append(el("div", "sectionTitle", "주얼 (트리에서 주얼 홈을 찍으면 칸이 생깁니다)"));
     const jw = el("div", "jewels");
     for (const j of S.jewels) {
-      const c = slotCard({ slot: j.slot, label: j.allocated ? "주얼" : "주얼 (홈을 안 찍어 효과 없음)", item: j.item });
+      const c = slotCard({ slot: j.slot, label: j.allocated ? "주얼 홈" : "주얼 (홈을 안 찍어 효과 없음)", item: j.item });
       jw.append(c);
     }
     g.append(jw);
@@ -297,7 +308,7 @@ function showTab(name) {
   if (name === "tree") { sizeTree(); drawTree(); } else renderSlotPanel();
 }
 
-function searchBox(placeholder, find, pick) {
+function searchBox(placeholder, find, pick, onFocus) {
   const wrap = el("div");
   const inp = el("input"); inp.placeholder = placeholder; inp.style.width = "100%";
   const res = el("div", "results hidden");
@@ -312,6 +323,7 @@ function searchBox(placeholder, find, pick) {
       for (const it of list) { const d = el("div", it.cls, it.text); d.onclick = () => pick(it); res.append(d); }
     }, 250);
   };
+  if (onFocus) inp.onfocus = () => { if (!inp.value) inp.oninput(); };
   wrap.append(inp, res);
   return wrap;
 }
@@ -336,13 +348,15 @@ function groupEditor(grp) {
     const en = el("input"); en.type = "checkbox"; en.checked = gem.enabled; en.title = "이 젬 사용";
     en.onchange = () => call("set_gem", [grp.index, gi + 1, { enabled: en.checked }]);
     const nm = el("span", `gname gem ${gem.color}${gem.support ? " sup" : ""}`, (gem.support ? "보조 · " : "") + gem.name);
+    const gi2 = ICONS["g:" + gem.en.replace(" Support", "")];
+    if (gi2) row.append(img(gi2, "gemicon"));
     const lv = el("input"); lv.type = "number"; lv.min = 1; lv.max = 40; lv.value = gem.level; lv.title = "레벨";
     lv.onchange = () => call("set_gem", [grp.index, gi + 1, { level: Number(lv.value) }]);
     const q = el("input"); q.type = "number"; q.min = 0; q.max = 30; q.value = gem.quality; q.title = "퀄리티";
     q.onchange = () => call("set_gem", [grp.index, gi + 1, { quality: Number(q.value) }]);
     const x = el("button", "small danger", "✕"); x.title = "젬 빼기";
     x.onclick = () => call("remove_gem", [grp.index, gi + 1]);
-    row.append(en, nm, el("span", "dim", "레벨"), lv, el("span", "dim", "퀄"), q, x);
+    row.prepend(en); row.append(nm, el("span", "dim", "레벨"), lv, el("span", "dim", "퀄"), q, x);
     box.append(row);
   });
   if (!grp.source) {
@@ -364,11 +378,13 @@ function renderSlotPanel() {
     if (grp) p.append(groupEditor(grp)); else p.append(el("p", "dim", "없어진 묶음입니다."));
     return;
   }
-  const s = S.slots.find(x => x.slot === selSlot) || (S.jewels.find(j => j.slot === selSlot) && { ...S.jewels.find(j => j.slot === selSlot), label: "주얼" });
+  const s = S.slots.find(x => x.slot === selSlot) || (S.jewels.find(j => j.slot === selSlot) && { ...S.jewels.find(j => j.slot === selSlot), label: "주얼 홈" });
   if (!s) return;
   p.append(el("h3", null, s.label));
   const card = el("div", "itemCard");
   if (s.item) {
+    const ic = itemIcon(s.item);
+    if (ic) card.append(img(ic, "bigicon"));
     card.append(el("div", "nm " + s.item.rarity, s.item.name));
     if (s.item.base) card.append(el("div", "dim", s.item.base));
     let last = null;
@@ -381,7 +397,20 @@ function renderSlotPanel() {
     const row = el("div", "row"); row.style.marginTop = "8px";
     const off = el("button", "danger", "벗기기");
     off.onclick = () => call("unequip", [s.slot]).then(loadTree);
-    row.append(off); card.append(row);
+    row.append(off);
+    if (s.item.rarity === "UNIQUE" && s.item.titleEn) {
+      const pr = el("button", null, "한국 거래소 시세 보기"), out = el("span", "dim");
+      pr.onclick = async () => {
+        out.textContent = "거래소에 묻는 중… (몇 초 걸립니다)";
+        try {
+          const r = await call("price", [s.item.titleEn], false);
+          const list = (r.cheapest || []).filter(p => p.price).slice(0, 5).map(p => `${p.price} ${({ chaos: "카오스", divine: "디바인" })[p.currency] || p.currency}`);
+          out.textContent = list.length ? `매물 ${r.listed}개 · 싼 순서: ${list.join(", ")} (부른 값이라 실제 거래가와 다를 수 있음)` : `매물이 없습니다 (${r.listed || 0}개)`;
+        } catch (e) { out.textContent = "시세를 가져오지 못했습니다."; }
+      };
+      row.append(pr, out);
+    }
+    card.append(row);
   } else card.append(el("div", "dim", "비어 있습니다."));
   p.append(card);
 
@@ -398,6 +427,7 @@ function renderSlotPanel() {
   eq.onclick = () => { if (ta.value.trim()) call("equip_item", [ta.value, s.slot]).then(loadTree); };
   put.append(ta, eq);
   p.append(put);
+  p.append(rareEditor(s));
 
   if (!s.slot.startsWith("Flask") && AREA[s.slot]) {
     p.append(el("h3", null, "이 칸의 젬"));
@@ -407,6 +437,91 @@ function renderSlotPanel() {
     add.onclick = () => call("add_group", [{ slot: s.slot, gems: [] }]);
     p.append(add);
   }
+}
+
+// A rare item made from a list: pick the kind (base), then modifiers; each is added at its best roll.
+const rareDraft = {};
+function rareEditor(s) {
+  const d = rareDraft[s.slot] || (rareDraft[s.slot] = { base: null, lines: [] });
+  const box = el("div", "itemCard");
+  box.append(el("b", null, "희귀 아이템 만들기"), el("div", "dim", "종류를 고르고 옵션을 골라 담으면 가장 좋은 수치로 들어갑니다. 수치는 담은 뒤 고칠 수 있습니다."));
+  if (s.item && s.item.rarity !== "UNIQUE" && s.item.baseEn) {
+    const cp = el("button", "small", "지금 낀 아이템에서 시작");
+    cp.onclick = () => { d.base = { en: s.item.baseEn, name: s.item.base || s.item.name }; d.lines = s.item.lines.filter(l => l.k !== "implicit" && l.k !== "enchant").map(l => ({ en: l.e, name: l.t })); renderSlotPanel(); };
+    box.append(cp);
+  }
+  const baseRow = el("div", "row"); baseRow.style.margin = "6px 0";
+  baseRow.append(el("span", "dim", "종류:"), el("b", d.base ? "RARE" : "dim", d.base ? d.base.name : "아직 안 골랐습니다"));
+  box.append(baseRow);
+  box.append(searchBox("종류 찾기 (예: 판금, 반지 · 비워 두고 띄어쓰기 한 번 하면 전체)", async q => {
+    const r = await call("easy_find_bases", [q, s.slot], false);
+    return r.bases.map(b => ({ text: `${b.name} · ${b.type} · 요구 레벨 ${b.level}`, cls: "RARE", en: b.en, name: b.name }));
+  }, it => { d.base = { en: it.en, name: it.name }; renderSlotPanel(); }, true));
+  if (d.base) {
+    d.lines.forEach((l, i) => {
+      const row = el("div", "gemRow");
+      const inp = el("input"); inp.value = l.en; inp.className = "grow"; inp.title = l.name + " (영어 원문 · 숫자를 고칠 수 있습니다)";
+      inp.onchange = () => l.en = inp.value;
+      const x = el("button", "small danger", "✕"); x.onclick = () => { d.lines.splice(i, 1); renderSlotPanel(); };
+      row.append(el("span", "gname ln explicit", l.name), inp, x);
+      box.append(row);
+    });
+    box.append(searchBox("+ 옵션 담기 (예: 생명력, 저항, 치명타)", async q => {
+      if (!q) return [];
+      const r = await call("easy_find_mods", [q, d.base.en], false);
+      return r.mods.map(m => ({ text: `${m.name}  (${m.kind})`, cls: "ln explicit", en: m.en, name: m.name }));
+    }, it => { d.lines.push({ en: it.en, name: it.name }); renderSlotPanel(); }));
+    const mk = el("button", "primary", "만들어서 끼기"); mk.style.marginTop = "8px";
+    mk.onclick = () => call("easy_make_rare", [s.slot, d.base.en, d.lines.map(l => l.en), ""]).then(loadTree);
+    box.append(mk);
+  }
+  return box;
+}
+
+// ---------------------------------------------------------------- own AI
+async function openAi() {
+  const info = await call("ai_info", [], false);
+  const box = $("modalBox");
+  box.replaceChildren();
+  const head = el("div", "mhead");
+  const close = el("button", null, "닫기 ✕");
+  head.append(el("b", null, "자체 AI · 패시브 트리 다듬기"), el("span", "grow"), close);
+  const body = el("div", "mbody");
+  if (!info.search) { body.append(el("p", null, "이 폴더에 자체 AI(자체AI/탐색)가 없습니다.")); box.append(head, body); close.onclick = closeModal; $("modal").classList.remove("hidden"); return; }
+  body.append(el("p", null, "덜 중요한 노드를 빼고, 그 포인트를 PoB 점수가 가장 많이 오르는 곳에 다시 찍어 봅니다. 점수가 오를 때만 바꿉니다. 장비·젬·포인트 수는 그대로입니다."),
+    el("p", "dim", info.model ? "상위 유저 빌드로 학습한 모델이 같이 조언합니다." : "학습한 모델이 이 PC에 없어, PoB 계산만으로 찾습니다."));
+  const row = el("div", "row");
+  const goal = el("select");
+  goal.append(new Option("피해와 생존을 고르게", "balance"), new Option("피해 위주", "dps"), new Option("생존 위주", "tank"));
+  const go = el("button", "primary", "시작"), stop = el("button", null, "멈추기"); stop.disabled = true;
+  row.append(el("span", "dim", "목표"), goal, go, stop);
+  const log = el("div", "ailog");
+  body.append(row, log);
+  box.append(head, body);
+  $("modal").classList.remove("hidden");
+  let running = false, halt = false;
+  close.onclick = () => { halt = true; closeModal(); };
+  stop.onclick = () => { halt = true; stop.disabled = true; };
+  go.onclick = async () => {
+    if (running) return;
+    running = true; halt = false; go.disabled = true; stop.disabled = false; log.replaceChildren();
+    const d0 = S.stats.dps, e0 = S.stats.ehp;
+    let changed = 0;
+    try {
+      for (let n = 1; n <= 20 && !halt; n++) {
+        const line = el("div", "dim", `${n}번째: 찾는 중…`); log.append(line); log.scrollTop = 1e9;
+        const r = await call("ai_round", [goal.value]);
+        if (!r.improved) { line.textContent = `${n}번째: 더 나은 바꿈을 찾지 못해 멈췄습니다.`; break; }
+        changed++;
+        line.className = "";
+        line.textContent = `${n}번째: ${r.removed.join(", ") || "일반 노드"} (${r.points}포인트) 빼고 → ${r.added.join(", ")}`;
+        line.append(el("span", "up", `  점수 +${(r.pobPct ?? r.gainPct).toFixed(1)}%`));
+      }
+      const pct = (a, b) => a > 0 ? `${((b / a - 1) * 100 >= 0 ? "+" : "")}${((b / a - 1) * 100).toFixed(1)}%` : "-";
+      log.append(el("div", "aisum", changed ? `결과: 피해 ${big(d0)} → ${big(S.stats.dps)} (${pct(d0, S.stats.dps)}), 실질 생명력 ${big(e0)} → ${big(S.stats.ehp)} (${pct(e0, S.stats.ehp)}). 마음에 안 들면 위의 ↶ 로 한 단계씩 되돌릴 수 있습니다.` : "바꾼 것이 없습니다. 지금 트리가 이 기준에서는 이미 좋습니다."));
+    } catch (e) { log.append(el("div", "down", "멈췄습니다: " + e.message)); }
+    running = false; go.disabled = false; stop.disabled = true; log.scrollTop = 1e9;
+  };
 }
 
 // ---------------------------------------------------------------- settings
@@ -470,11 +585,34 @@ const RAD = [26, 42, 66, 46, 50, 60, 40];
 // on a far zoom a node would be a single dot: keep it a few pixels wide, taken nodes a little more
 const rad = (n, on) => Math.max(RAD[n.k] || 26, (on ? 4.2 : n.k === 0 ? 1.6 : 3) / view.k);   // by kind: normal, notable, keystone, mastery, socket, class start, ascendancy start
 
+const sheets = new Map();   // sprite sheet file -> image (PoB's own tree pictures, served from its folder)
+function sheet(file) {
+  if (!sheets.has(file)) {
+    const i = new Image();
+    i.onload = () => { i.ready = true; drawTree(); };
+    i.src = `/treeart/${tree.version}/${file}`;
+    sheets.set(file, i);
+  }
+  return sheets.get(file);
+}
+const ART = ["normal", "notable", "keystone"];
+
 async function loadTree() {
   if (!S) return;
   tree = await call("easy_tree", [], false);
   byId = new Map(tree.nodes.map(n => [n.id, n]));
   drawTree();
+}
+
+// nodes on the same ring of a group are joined along the ring, as in the game
+function link(n, m) {
+  const g = n.g != null && n.g === m.g && n.o === m.o && n.o > 0 && tree.groups[n.g];
+  ctx.moveTo(n.x, n.y);
+  if (!g || !tree.radii[n.o] || n.an == null || m.an == null) return ctx.lineTo(m.x, m.y);
+  const a1 = n.an - Math.PI / 2, a2 = m.an - Math.PI / 2;
+  let d = (a2 - a1) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2; else if (d < -Math.PI) d += Math.PI * 2;
+  ctx.arc(g[0], g[1], tree.radii[n.o], a1, a1 + d, d < 0);
 }
 
 function visible(n) {
@@ -519,7 +657,7 @@ function drawTree() {
         if ((n.a || "") !== (m.a || "")) continue;             // no line from the tree into the ascendancy
         const on = alloc.has(n.id) && alloc.has(m.id);
         const way = !on && (path.has(n.id) || alloc.has(n.id)) && (path.has(m.id) || alloc.has(m.id)) && (path.has(n.id) || path.has(m.id));
-        if ((pass === 0 && !on && !way) || (pass === 1 && on) || (pass === 2 && way)) { ctx.moveTo(n.x, n.y); ctx.lineTo(m.x, m.y); }
+        if ((pass === 0 && !on && !way) || (pass === 1 && on) || (pass === 2 && way)) link(n, m);
       }
     }
     ctx.strokeStyle = ["#3a3d47", "#e3c377", "#6fcf73"][pass];
@@ -527,12 +665,24 @@ function drawTree() {
     ctx.stroke();
   }
   // nodes
+  const x0 = -view.x / view.k - 100, y0 = -view.y / view.k - 100, x1 = (cv.width - view.x) / view.k + 100, y1 = (cv.height - view.y) / view.k + 100;
   for (const n of tree.nodes) {
-    if (!visible(n)) continue;
+    if (!visible(n) || n.x < x0 || n.x > x1 || n.y < y0 || n.y > y1) continue;
     const on = alloc.has(n.id), r = rad(n, on);
     ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
     ctx.fillStyle = on ? (n.k === 2 ? "#f3dfa0" : n.k === 4 ? "#7ab8ff" : "#e3c377") : (n.k === 3 ? "#1b1d24" : "#262932");
     ctx.fill();
+    const art = n.k <= 2 && n.ic && r * view.k > 6 && tree.art[ART[n.k] + (on ? "Active" : "Inactive")];
+    const c = art && art.coords[n.ic];
+    if (c) {
+      const im = sheet(art.file);
+      if (im.ready) {
+        ctx.save(); ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, Math.PI * 2); ctx.clip();
+        ctx.drawImage(im, c[0], c[1], c[2], c[3], n.x - r, n.y - r, r * 2, r * 2);
+        ctx.restore();
+        ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+      }
+    }
     ctx.lineWidth = Math.max(n.k === 0 ? 7 : 11, 1 / view.k);
     ctx.strokeStyle = path.has(n.id) ? "#6fcf73" : on ? "#fff3c4" : n.k === 4 ? "#4a78b5" : n.k === 2 ? "#a98a45" : n.k === 1 ? "#8d7a4a" : "#555a66";
     ctx.stroke();
@@ -678,6 +828,7 @@ $("buildName").onchange = () => {};
 $("btnSave").onclick = async () => { const r = await call("save", [$("buildName").value], false); S.info.name = r.name; toast(`저장했습니다: ${r.name}`, true); };
 $("btnCode").onclick = async () => { const r = await call("code", [], false); await navigator.clipboard.writeText(r.code); toast("PoB 코드를 복사했습니다. PoB의 '빌드 가져오기'에 붙여 넣을 수 있습니다.", true); };
 $("btnConfig").onclick = () => openConfig(false);
+$("btnAi").onclick = openAi;
 $("btnUndo").onclick = () => call("easy_undo", [false]);
 $("btnRedo").onclick = () => call("easy_undo", [true]);
 $("btnFit").onclick = fitTree;

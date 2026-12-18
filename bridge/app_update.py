@@ -22,7 +22,10 @@ LATEST = f"https://github.com/{REPO}/releases/latest/download/app_manifest.json"
 RAW = f"https://raw.githubusercontent.com/{REPO}"
 MANIFEST = ROOT / "app_manifest.json"
 # what a release consists of besides bridge/*.py and bridge/*.lua
-TOP = ["VERSION", "사용법.txt", "start_pob.py", "install.py", "README.md", "실행.bat", "설치.bat", "업데이트.bat", "사용자_문서"]
+TOP = ["VERSION", "사용법.txt", "start_pob.py", "install.py", "README.md", "실행.bat", "설치.bat", "업데이트.bat", "사용자_문서",
+       # Easy PoB (its own screen and saves) and the tree search of the own AI that it uses
+       "쉬운PoB.bat", "easy_pob", "자체AI/탐색/search.lua"]
+SKIP = ("__pycache__", "builds")   # folders that are made while running, never shipped
 
 
 def fetch(url: str, timeout: int = 60) -> bytes:
@@ -42,7 +45,8 @@ def our_files(root: Path = ROOT) -> list[str]:
     for name in TOP:
         p = root / name
         if p.is_dir():
-            out += [f.relative_to(root).as_posix() for f in sorted(p.rglob("*")) if f.is_file()]
+            out += [f.relative_to(root).as_posix() for f in sorted(p.rglob("*"))
+                    if f.is_file() and not any(part in SKIP for part in f.relative_to(root).parts)]
         elif p.is_file():
             out.append(name)
     out += [f"bridge/{f.name}" for f in sorted((root / "bridge").iterdir()) if f.suffix in (".py", ".lua")]
