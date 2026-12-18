@@ -35,7 +35,7 @@ import trade  # noqa: E402
 from collect import PACES, POLICY, Pace, settle  # noqa: E402
 
 AGENT = "pob-ai price research (github.com/gks930620/pob-ai)"
-FRESH = 24 * 3600
+FRESH = 7 * 24 * 3600   # a week: prices move slower than the asking takes
 TO_CHAOS = {"chaos": 1.0}
 
 
