@@ -89,7 +89,9 @@ def rates(realm: str, league: str) -> None:
                 "jewellers", "alt", "scour", "annul", "mirror"):
         r = trade.currency_rate(cur, "chaos", realm=realm, league=league)
         if r.get("rate"):
-            TO_CHAOS[cur] = r["rate"]
+            # few people trade the small orbs here and the offers are wild (a Chance Orb "for 50 chaos");
+            # none of them is worth more than a chaos, so a listing in them counts as that at most
+            TO_CHAOS[cur] = r["rate"] if cur in ("divine", "exalted", "mirror") else min(r["rate"], 1.0)
     print("  rates in chaos: " + ", ".join(f"{k} {v:g}" for k, v in TO_CHAOS.items()), flush=True)
 
 
