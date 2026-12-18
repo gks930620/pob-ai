@@ -50,9 +50,24 @@ ALLOWED = {
 }
 
 
+def ensure_korean() -> None:
+    """The game's official Korean names are built once per PC (the PoB window does the same at its
+    first start). Without internet the screen still works, with English names."""
+    if (ROOT / "bridge" / "generated" / "ko.lua").exists():
+        return
+    STATE["note"] = "처음 실행 준비 중입니다. 게임 공식 한글 사전을 만들고 있습니다 (1~2분, 인터넷 필요)."
+    try:
+        import gen_korean
+        gen_korean.main()
+    except (Exception, SystemExit) as ex:
+        print(f"Korean dictionary is unavailable: {ex}")
+    STATE["note"] = None
+
+
 def start_engine() -> None:
     global ENGINE
     try:
+        ensure_korean()
         e = PobEngine()
         e._set_global("EASY_BRIDGE_DIR", (ROOT / "bridge").as_posix())
         e.run((HERE / "easy.lua").read_text(encoding="utf-8"), name="easy.lua")
@@ -265,7 +280,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = self.path.split("?")[0]
         if path == "/api/status":
-            body = json.dumps({"ready": ENGINE is not None, "error": STATE["error"], "loaded": STATE["loaded"]})
+            body = json.dumps({"ready": ENGINE is not None, "error": STATE["error"], "loaded": STATE["loaded"],
+                               "note": STATE.get("note")})
             return self.send(200, body.encode(), "application/json")
         if path.startswith("/treeart/"):
             # node pictures: PoB's own sprite sheets, read from its folder

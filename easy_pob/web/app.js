@@ -52,6 +52,7 @@ async function boot() {
       const s = await (await fetch("/api/status")).json();
       if (s.error) { $("loadingText").textContent = "엔진을 열지 못했습니다: " + s.error; return; }
       if (s.ready) break;
+      if (s.note) $("loadingText").textContent = s.note;
     } catch (e) { /* server still starting */ }
     await new Promise(r => setTimeout(r, 700));
   }
