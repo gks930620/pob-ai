@@ -1,0 +1,268 @@
+"""Easy PoB: a simple screen over the real Path of Building calculation.
+
+Runs a small web server on this PC only (127.0.0.1) and opens it in the browser.
+It has its own hidden PoB engine and its own save folder (easy_pob/builds); the normal
+PoB program, its settings and its saved builds are only ever read, never written.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import threading
+import time
+import traceback
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+WEB = HERE / "web"
+SAVES = HERE / "builds"
+sys.path.insert(0, str(ROOT / "bridge"))
+
+# PoB's Lua prints a lot while loading; keep the console readable
+_console = os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n")
+_devnull = os.open(os.devnull, os.O_WRONLY)
+os.dup2(_devnull, 1)
+
+
+def say(text: str) -> None:
+    _console.write(text + "\n")
+    _console.flush()
+
+
+from pob_engine import PobEngine, LuaError  # noqa: E402
+
+LOCK = threading.Lock()
+ENGINE: PobEngine | None = None
+STATE = {"loaded": False, "file": None, "starting": True, "error": None}
+
+# bridge functions the page may call, by name
+ALLOWED = {
+    "easy_state", "easy_config", "easy_set_config", "easy_tree", "easy_node", "easy_node_gain", "easy_toggle_node",
+    "easy_undo", "easy_classes", "easy_set_level", "easy_set_flask", "easy_find_gems", "easy_find_uniques",
+    "equip_item", "unequip", "set_class", "reset_tree", "set_main_skill", "main_skill_options",
+    "add_group", "remove_group", "set_group", "add_gem", "replace_gem", "remove_gem", "set_gem",
+}
+
+
+def start_engine() -> None:
+    global ENGINE
+    try:
+        e = PobEngine()
+        e._set_global("EASY_BRIDGE_DIR", (ROOT / "bridge").as_posix())
+        e.run((HERE / "easy.lua").read_text(encoding="utf-8"), name="easy.lua")
+        e.new()  # an empty build, so the class list is there before anything is opened
+        ENGINE = e
+    except Exception as ex:  # shown on the page instead of a blank screen
+        STATE["error"] = f"{type(ex).__name__}: {ex}"
+        traceback.print_exc()
+    STATE["starting"] = False
+
+
+def locked_start() -> None:
+    with LOCK:
+        start_engine()
+
+
+def pob_build_dirs() -> list[Path]:
+    home = Path.home()
+    cands = [home / "Documents" / "Path of Building" / "Builds",
+             home / "OneDrive" / "Documents" / "Path of Building" / "Builds",
+             home / "OneDrive" / "문서" / "Path of Building" / "Builds",
+             ROOT / "pob" / "src" / "Builds", ROOT / "builds"]
+    return [p for p in cands if p.is_dir()]
+
+
+# Share sites PoB itself supports: page address -> address of the raw build code
+SHARE_SITES = [
+    (r"pobb\.in/(?:pob/)?([\w-]+)", "https://pobb.in/pob/{}"),
+    (r"pastebin\.com/(?:raw/)?(\w+)", "https://pastebin.com/raw/{}"),
+    (r"maxroll\.gg/poe/pob/([\w-]+)", "https://maxroll.gg/poe/api/pob/{}"),
+    (r"pob\.codes/b/([^?\s/]+)", "https://api.pob.codes/{}/raw"),
+    (r"rentry\.co/(\w+)", "https://rentry.co/paste/{}/raw"),
+    (r"poedb\.tw/pob/([\w-]+)", "https://poedb.tw/pob/{}/raw"),
+]
+
+
+def fetch_share_code(url: str) -> str:
+    import re
+    import urllib.request
+    for pattern, raw in SHARE_SITES:
+        m = re.search(pattern, url)
+        if m:
+            req = urllib.request.Request(raw.format(m.group(1)), headers={"User-Agent": "Mozilla/5.0 (easy-pob)"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.read().decode("utf-8", "replace").strip()
+    raise RuntimeError("지원하지 않는 주소입니다. pobb.in, pastebin.com, maxroll.gg, pob.codes, rentry.co, poedb.tw 주소나 PoB 코드를 넣어 주세요.")
+
+
+def load_text(e: PobEngine, text: str) -> None:
+    """A build as PoB XML or as a share code. The name is set afterwards (set_name): the engine's
+    own loader cannot take a Korean name."""
+    text = text.strip()
+    if text.startswith("<"):
+        e.load_xml(text, "build")
+    else:
+        e.load_code(text, "build")
+
+
+def set_name(e: PobEngine, name: str) -> None:
+    e._set_global("__easy_name", name)
+    e.run("build.buildName = __easy_name")
+
+
+def clean_name(name: str) -> str:
+    return "".join(c for c in (name or "") if c not in '\\/:*?"<>|').strip()[:80]
+
+
+def api(fn: str, args: list) -> object:
+    e = ENGINE
+    if e is None:
+        raise RuntimeError(STATE["error"] or "계산 엔진을 여는 중입니다. 잠시만 기다려 주세요.")
+    if fn == "builds":
+        mine = [{"path": str(f), "name": f.stem, "mine": True, "time": f.stat().st_mtime}
+                for f in SAVES.glob("*.xml")] if SAVES.is_dir() else []
+        pob = [{"path": str(f), "name": f.stem, "mine": False, "time": f.stat().st_mtime}
+               for d in pob_build_dirs() for f in d.rglob("*.xml")]
+        key = lambda b: -b["time"]
+        return {"mine": sorted(mine, key=key), "pob": sorted(pob, key=key)[:200], "classes": e.call("easy_classes")}
+    if fn == "open":
+        path = Path(args[0]).resolve()
+        ok = any(path.is_relative_to(d.resolve()) for d in pob_build_dirs() + [SAVES]) and path.suffix == ".xml"
+        if not ok:
+            raise RuntimeError("열 수 없는 파일입니다.")
+        load_text(e, path.read_text(encoding="utf-8"))
+        set_name(e, path.stem)
+        STATE.update(loaded=True, file=str(path) if path.is_relative_to(SAVES.resolve()) else None)
+        return e.call("easy_state")
+    if fn == "new":
+        name, cls, asc, level = (list(args) + [None] * 4)[:4]
+        e.new()
+        r = e.call("setup_new_build", cls, asc, level)
+        if isinstance(r, dict) and r.get("error"):
+            raise RuntimeError(r["error"])
+        set_name(e, clean_name(name) or "새 빌드")
+        STATE.update(loaded=True, file=None)
+        return e.call("easy_state")
+    if fn == "import":
+        text = (args[0] or "").strip()
+        if text.startswith("http"):
+            text = fetch_share_code(text)
+        load_text(e, text)
+        set_name(e, clean_name(args[1] if len(args) > 1 else "") or "가져온 빌드")
+        STATE.update(loaded=True, file=None)
+        return e.call("easy_state")
+    if not STATE["loaded"]:
+        raise RuntimeError("먼저 빌드를 열거나 새로 만드세요.")
+    if fn == "save":
+        name = clean_name(args[0] if args else "") or e.run("return build.buildName") or "빌드"
+        SAVES.mkdir(exist_ok=True)
+        path = SAVES / f"{name}.xml"
+        set_name(e, name)
+        path.write_text(e.export_xml(), encoding="utf-8")
+        STATE["file"] = str(path)
+        return {"saved": str(path), "name": name}
+    if fn == "delete":
+        path = Path(args[0]).resolve()
+        if not path.is_relative_to(SAVES.resolve()) or path.suffix != ".xml":
+            raise RuntimeError("여기서 만든 빌드만 지울 수 있습니다.")
+        trash = SAVES / "지운 빌드"
+        trash.mkdir(exist_ok=True)
+        path.replace(trash / f"{path.stem}_{int(time.time())}.xml")  # moved aside, not destroyed
+        return True
+    if fn == "code":
+        return {"code": e.export_code()}
+    if fn not in ALLOWED:
+        raise RuntimeError(f"모르는 요청입니다: {fn}")
+    result = e.call(fn, *args)
+    if isinstance(result, dict) and result.get("error"):
+        raise RuntimeError(result["error"])
+    return result
+
+
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".json": "application/json"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):  # quiet
+        pass
+
+    def send(self, code: int, body: bytes, ctype: str) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def local_only(self) -> bool:
+        # pages of other sites must not be able to drive this server
+        host = (self.headers.get("Host") or "").split(":")[0]
+        origin = self.headers.get("Origin")
+        ok = host in ("127.0.0.1", "localhost") and (not origin or origin.split("//")[-1].split(":")[0] in ("127.0.0.1", "localhost"))
+        if not ok:
+            self.send(403, b"forbidden", "text/plain")
+        return ok
+
+    def do_GET(self):
+        if not self.local_only():
+            return
+        path = self.path.split("?")[0]
+        if path == "/api/status":
+            body = json.dumps({"ready": ENGINE is not None, "error": STATE["error"], "loaded": STATE["loaded"]})
+            return self.send(200, body.encode(), "application/json")
+        file = (WEB / (path.lstrip("/") or "index.html")).resolve()
+        if not file.is_relative_to(WEB.resolve()) or not file.is_file():
+            return self.send(404, b"not found", "text/plain")
+        self.send(200, file.read_bytes(), TYPES.get(file.suffix, "application/octet-stream"))
+
+    def do_POST(self):
+        if not self.local_only():
+            return
+        try:
+            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            with LOCK:
+                out = {"ok": True, "result": api(req.get("fn", ""), req.get("args") or [])}
+                if req.get("state") and STATE["loaded"]:
+                    out["state"] = ENGINE.call("easy_state")
+        except (RuntimeError, LuaError) as ex:
+            out = {"ok": False, "error": str(ex)[:400]}
+        except Exception as ex:
+            traceback.print_exc()
+            out = {"ok": False, "error": f"{type(ex).__name__}: {str(ex)[:300]}"}
+        self.send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"), "application/json")
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--no-browser", action="store_true")
+    a = p.parse_args()
+    server = None
+    for port in range(a.port, a.port + 20):
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+            break
+        except OSError:
+            continue
+    if server is None:
+        raise SystemExit("빈 포트를 찾지 못했습니다.")
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    say(f"쉬운 PoB: {url}  (이 창을 닫으면 꺼집니다)")
+    # the engine and every call into it live on one thread at a time (LOCK); it starts while the page loads
+    threading.Thread(target=locked_start, daemon=True).start()
+    if not a.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
