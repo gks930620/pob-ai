@@ -33,7 +33,8 @@ int inflateInit2_(pobai_z_stream *strm, int windowBits, const char *version, int
 int inflate(pobai_z_stream *strm, int flush);
 int inflateEnd(pobai_z_stream *strm);
 ]]
-local z = ffi.load("zlib1")
+-- by its full path: a bare name is only found when some other program (Git, ...) put a zlib1.dll on PATH
+local z = ffi.load(POBAI_RUNTIME .. "/zlib1.dll")
 function Inflate(data)
 	if not data or #data == 0 then return nil, "no data" end
 	local s = ffi.new("pobai_z_stream")
@@ -96,6 +97,7 @@ class PobEngine:
         lua.luaL_openlibs(self._L)
 
         rt = self.runtime.as_posix()
+        self._set_global("POBAI_RUNTIME", rt)
         self.run(
             f'package.path = "{rt}/lua/?.lua;{rt}/lua/?/init.lua;./?.lua;" .. package.path\n'
             f'package.cpath = "{rt}/?.dll;" .. package.cpath\n'
