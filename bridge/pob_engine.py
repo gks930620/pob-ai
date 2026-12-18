@@ -144,7 +144,8 @@ class PobEngine:
 
     def load_xml(self, xml: str, name: str = "build", **_) -> None:
         self._set_global("__bridge_xml", xml)
-        self.run(f"loadBuildFromXML(__bridge_xml, {json.dumps(name)}) __bridge_xml = nil")
+        self._set_global("__bridge_name", name)  # not written into the Lua code: Lua cannot read "\uXXXX" (Korean names)
+        self.run("loadBuildFromXML(__bridge_xml, __bridge_name) __bridge_xml, __bridge_name = nil, nil")
         self._loaded = True
 
     def new(self, **_) -> None:
