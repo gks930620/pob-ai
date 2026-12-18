@@ -64,8 +64,12 @@ PACES: dict[str, Pace] = {}  # one per limit the site names (X-Rate-Limit-Policy
 POLICY: dict[str, str] = {}  # which limit each kind of address falls under, learned from answers
 
 
-# the site closed (maintenance) or no internet: wait longer and longer, about 9 hours in all
-OUTAGE = [30, 120, 300, 900] + [1800] * 17
+# the site closed (maintenance) or no internet: wait longer and longer, then every half hour for as long as it takes
+OUTAGE = [30, 120, 300, 900, 1800]
+
+
+def outage(n: int) -> int:
+    return OUTAGE[min(n, len(OUTAGE) - 1)]
 
 
 def get(url: str, pace: Pace):
@@ -95,15 +99,13 @@ def get(url: str, pace: Pace):
                 continue
             if ex.code in (403, 404):
                 return None
-            if ex.code < 500 or down >= len(OUTAGE):
+            if ex.code < 500:
                 raise
             reason = f"error {ex.code}"
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as ex:
-            if down >= len(OUTAGE):
-                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as ex:
             reason = str(ex)[:80]
-        print(f"  the site does not answer ({reason}); next try in {OUTAGE[down]}s", flush=True)
-        time.sleep(OUTAGE[down])
+        print(f"  the site does not answer ({reason}); next try in {outage(down)}s", flush=True)
+        time.sleep(outage(down))
         down += 1
     return None
 

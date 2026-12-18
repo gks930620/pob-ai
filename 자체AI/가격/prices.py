@@ -32,7 +32,7 @@ DATA = HERE.parent / "data"
 sys.path.insert(0, str(HERE.parent / "수집"))
 sys.path.insert(0, str(HERE.parent.parent / "bridge"))
 import trade  # noqa: E402
-from collect import OUTAGE, PACES, POLICY, Pace, settle  # noqa: E402
+from collect import PACES, POLICY, Pace, outage, settle  # noqa: E402
 
 AGENT = "pob-ai price research (github.com/gks930620/pob-ai)"
 FRESH = 7 * 24 * 3600   # a week: prices move slower than the asking takes
@@ -71,11 +71,9 @@ def paced_request(url: str, body: dict | None = None) -> object:
             why = f"error {ex.code}"
         except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as ex:
             why = type(ex).__name__  # no connection, or a maintenance page instead of an answer
-        # the site is down (maintenance, patch): wait it out as the collector does
-        if down >= len(OUTAGE):
-            raise trade.TradeError(f"trade site stayed down ({why})")
-        print(f"  the trade site does not answer ({why}); next try in {OUTAGE[down]}s", flush=True)
-        time.sleep(OUTAGE[down])
+        # the site is down (maintenance, patch): keep asking, every half hour in the end, until it is back
+        print(f"  the trade site does not answer ({why}); next try in {outage(down)}s", flush=True)
+        time.sleep(outage(down))
         down += 1
 
 
