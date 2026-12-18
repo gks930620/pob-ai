@@ -139,7 +139,8 @@ local hangulOk, hangulErr = pcall(dofile, bridgeDir .. "/hangul_text.lua")
 do
 	local origLoadModule = LoadModule
 	function LoadModule(name, ...)
-		local mod = origLoadModule(name, ...)
+		local ret = { origLoadModule(name, ...) } -- a module can return several values
+		local mod = ret[1]
 		if name == "Modules/ToastNotification" and type(mod) == "table" and mod.Add then
 			local add = mod.Add
 			function mod:Add(message, ...)
@@ -147,7 +148,7 @@ do
 				return add(self, message, ...)
 			end
 		end
-		return mod
+		return unpack(ret, 1, table.maxn(ret))
 	end
 end
 
@@ -161,12 +162,12 @@ local function loadChatPanel()
 	if main.controls and main.controls.devMode then
 		main.controls.devMode.shown = function() return false end
 	end
-	local ok, res = pcall(dofile, bridgeDir .. "/chat_panel.lua")
+	local ok, res = pcall(dofile, bridgeDir .. "/ai_panel.lua")
 	if ok then
 		chatPanel = res
 		for name, fn in pairs(chatPanel.api) do gui[name] = fn end
 	else
-		problem("chat panel load", res)
+		problem("ai panel load", res)
 	end
 end
 
@@ -176,7 +177,7 @@ function launch:OnFrame(...)
 		if not chatTried then loadChatPanel() end
 		if chatPanel then
 			local ok, err = pcall(chatPanel.frameInput)
-			if not ok then problem("chat panel input", err) end
+			if not ok then problem("ai panel input", err) end
 		end
 		if server == nil then
 			local ok, err = pcall(startServer)
@@ -194,7 +195,7 @@ function launch:OnFrame(...)
 	-- drawn last so it sits on top of PoB's own screen
 	if chatPanel and main and main.modes and not self.promptMsg then
 		local ok, err = pcall(chatPanel.draw)
-		if not ok then problem("chat panel draw", err) end
+		if not ok then problem("ai panel draw", err) end
 	end
 	if bridgeOverlay then
 		local ok, err = pcall(bridgeOverlay)

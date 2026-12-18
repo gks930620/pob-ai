@@ -1,9 +1,8 @@
-"""Open the Path of Building window with the Claude bridge attached.
+"""Open the Path of Building window with Korean support and the own-AI panel.
 
     python start_pob.py        (or double-click the desktop icon made by install.py)
 
-Claude then reads and edits the build shown in this window, live.
-Press F2 (or the Claude button, top right) to ask Claude from inside PoB.
+Press F2 (or the AI button, top right) to let the own AI tidy the passive tree of the build shown.
 Builds are saved in pob/src/Builds (this copy of PoB runs from source).
 """
 from __future__ import annotations
@@ -17,7 +16,7 @@ POB_DIR = ROOT / "pob"
 EXE = POB_DIR / "runtime" / "Path{space}of{space}Building.exe"
 LAUNCHER = POB_DIR / "src" / "BridgeLaunch.lua"
 STATE = ROOT / ".pob_gui.json"
-TITLE = "Path of Building + Claude"
+TITLE = "Path of Building + AI"
 
 
 def lua_str(path: Path) -> str:
@@ -48,8 +47,8 @@ def start() -> subprocess.Popen:
                          "한글 글꼴과 게임 공식 한글 사전을 만들고 있습니다.\n1~2분 걸리며, 다음부터는 바로 켜집니다.",
                          lambda say: prepare())
     pob = subprocess.Popen([str(EXE), str(LAUNCHER)], cwd=str(POB_DIR / "runtime"))
-    # Background helper that answers the Claude panel inside the window
-    subprocess.Popen([sys.executable, "-X", "utf8", str(ROOT / "bridge" / "chat_agent.py"), str(pob.pid)],
+    # Background helper that runs the own AI for the panel inside the window
+    subprocess.Popen([sys.executable, "-X", "utf8", str(ROOT / "bridge" / "ai_agent.py"), str(pob.pid)],
                      cwd=str(ROOT), creationflags=0x08000000 | 0x00000200)  # no console, own process group
     return pob
 
@@ -91,12 +90,12 @@ def offer_app_update(seen: dict) -> bool:
     have = app_update.local_version()
     if new["version"] == have or seen.get("skipped_app") == new["version"]:
         return False
-    if not progress_win.ask(TITLE, f"PoB + Claude 새 버전이 나왔습니다.\n\n현재 {have or '?'}  →  새 버전 {new['version']}\n\n"
+    if not progress_win.ask(TITLE, f"PoB + AI 새 버전이 나왔습니다.\n\n현재 {have or '?'}  →  새 버전 {new['version']}\n\n"
                                    "지금 업데이트할까요? 바뀐 파일만 내려받습니다."):
         seen["skipped_app"] = new["version"]  # 업데이트.bat does it any time
         return False
     try:
-        progress_win.run(TITLE, "PoB + Claude 업데이트 중", "바뀐 파일을 확인하고 있습니다.",
+        progress_win.run(TITLE, "PoB + AI 업데이트 중", "바뀐 파일을 확인하고 있습니다.",
                          lambda say: app_update.update(new, lambda d, t, n: say(f"{d} / {t} 파일\n{n[-48:]}")))
     except Exception as ex:
         progress_win.tell(TITLE, f"업데이트하지 못했습니다. 기존 버전으로 계속합니다.\n\n{ex}", error=True)
@@ -172,16 +171,16 @@ def ensure_korean_dictionary() -> None:
 if __name__ == "__main__":
     try:
         start()
-        print("Path of Building is starting. Claude can use it once the window is open.")
+        print("Path of Building is starting.")
     except SystemExit as ex:
         if ex.code in (0, None):  # an ordinary end, e.g. handing over to the updated program
             raise
         if sys.stdout is None or not sys.stdout.isatty():
             import ctypes
-            ctypes.windll.user32.MessageBoxW(None, f"Path of Building을 시작하지 못했습니다.\n\n{ex}", "PoB + Claude", 0x10)
+            ctypes.windll.user32.MessageBoxW(None, f"Path of Building을 시작하지 못했습니다.\n\n{ex}", "PoB + AI", 0x10)
         raise
     except BaseException as ex:  # started from the desktop icon there is no console: show the problem in a box
         if sys.stdout is None or not sys.stdout.isatty():
             import ctypes
-            ctypes.windll.user32.MessageBoxW(None, f"Path of Building을 시작하지 못했습니다.\n\n{ex}", "PoB + Claude", 0x10)
+            ctypes.windll.user32.MessageBoxW(None, f"Path of Building을 시작하지 못했습니다.\n\n{ex}", "PoB + AI", 0x10)
         raise

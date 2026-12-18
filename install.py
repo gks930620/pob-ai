@@ -1,8 +1,7 @@
-"""One-step setup for the PoB bridge.
+"""One-step setup: Path of Building with Korean support and the own AI.
 
-    python install.py              download PoB, self-test, register with Claude Code
-    python install.py --desktop    also register with the Claude Desktop app
-    python install.py --no-register   download and self-test only
+    python install.py              download PoB, self-test, make the desktop icon
+    python install.py --no-register   download and self-test only (no desktop icon)
     python install.py --update     move PoB to its newest release (new league data), then self-test
 """
 from __future__ import annotations
@@ -62,14 +61,14 @@ def update_app() -> None:
     try:
         new = app_update.latest()
         if new["version"] == app_update.local_version():
-            print(f"[ok] PoB + Claude is already the newest release ({new['version']})")
+            print(f"[ok] PoB + AI is already the newest release ({new['version']})")
             return
         result = app_update.update(new, lambda d, t, n: print(f"     {d}/{t} {n[:70]}") if n else None)
     except Exception as ex:
-        print(f"[!] Could not update PoB + Claude itself: {ex}")
+        print(f"[!] Could not update PoB + AI itself: {ex}")
         return
     (ROOT / "bridge" / "generated" / "ko.lua").unlink(missing_ok=True)
-    print(f"[ok] PoB + Claude is now {result['version']} ({result['files']} files changed)")
+    print(f"[ok] PoB + AI is now {result['version']} ({result['files']} files changed)")
 
 
 def update_pob() -> None:
@@ -110,52 +109,6 @@ def self_test() -> None:
     print(f"[ok] Engine works (test build: {line[7:]} DPS)")
 
 
-def register_claude_code() -> None:
-    claude = shutil.which("claude")
-    if not claude:
-        print("[--] Claude Code CLI not found; skipped. Install Claude Code, then run this again.")
-        return
-    subprocess.run([claude, "mcp", "remove", "--scope", "user", "pob"], capture_output=True)
-    r = subprocess.run([claude, "mcp", "add", "--scope", "user", "pob", "--",
-                        sys.executable, "-X", "utf8", str(SERVER)], capture_output=True, text=True)
-    if r.returncode != 0:
-        print(r.stdout, r.stderr)
-        print("[--] Could not register with Claude Code. Add it manually (see README).")
-    else:
-        print("[ok] Registered with Claude Code (all folders). Restart Claude Code to use it.")
-
-
-def desktop_config() -> Path | None:
-    """Where the Claude Desktop app keeps its settings: the classic installer uses
-    %APPDATA%\\Claude, the Microsoft Store version a folder inside its app package."""
-    folders = [Path(os.environ.get("APPDATA", "")) / "Claude"]
-    packages = Path(os.environ.get("LOCALAPPDATA", "")) / "Packages"
-    if packages.is_dir():
-        folders += [p / "LocalCache" / "Roaming" / "Claude" for p in sorted(packages.glob("Claude_*"))]
-    for folder in folders:
-        if folder.is_dir():
-            return folder / "claude_desktop_config.json"
-    return None
-
-
-def register_desktop() -> None:
-    cfg = desktop_config()
-    if not cfg:
-        print("[--] Claude Desktop not found; skipped.")
-        return
-    print(f"[..] Claude Desktop settings: {cfg}")
-    data = {}
-    if cfg.exists():
-        try:
-            data = json.loads(cfg.read_text(encoding="utf-8") or "{}")
-        except json.JSONDecodeError:
-            fail(f"{cfg} is not valid JSON; fix it or add the server manually (see README).")
-        shutil.copy2(cfg, cfg.with_suffix(".json.bak"))
-    data.setdefault("mcpServers", {})["pob"] = {"command": sys.executable, "args": ["-X", "utf8", str(SERVER)]}
-    cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    print("[ok] Registered with Claude Desktop. Quit and reopen the app to use it.")
-
-
 def create_shortcut() -> None:
     """A desktop icon, so the program is started like any other: double-click, no command line."""
     pythonw = Path(sys.executable).with_name("pythonw.exe")
@@ -163,11 +116,13 @@ def create_shortcut() -> None:
     icon = POB_DIR / "runtime" / "Path{space}of{space}Building.exe"
     script = (
         "$desk = [Environment]::GetFolderPath('Desktop'); "
-        "$link = Join-Path $desk 'Path of Building (Claude).lnk'; "
+        "$old = Join-Path $desk 'Path of Building (Claude).lnk'; "  # the icon of versions up to 1.0.1
+        "if (Test-Path $old) { Remove-Item $old }; "
+        "$link = Join-Path $desk 'Path of Building (AI).lnk'; "
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($link); "
         f"$s.TargetPath = '{runner}'; $s.Arguments = '-X utf8 \"{ROOT / 'start_pob.py'}\"'; "
         f"$s.WorkingDirectory = '{ROOT}'; $s.IconLocation = '{icon},0'; "
-        "$s.Description = 'Path of Building + Claude'; $s.Save(); Write-Output $link"
+        "$s.Description = 'Path of Building + AI'; $s.Save(); Write-Output $link"
     )
     r = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True)
     if r.returncode != 0 or not r.stdout.strip():
@@ -184,13 +139,9 @@ def main() -> None:
         update_app()
         update_pob()
     self_test()
-    if "--no-register" not in args:
-        register_claude_code()
-        if "--desktop" in args:
-            register_desktop()
     if "--no-shortcut" not in args and "--no-register" not in args:
         create_shortcut()
-    print("\nDone. Double-click 'Path of Building (Claude)' on the desktop to start.")
+    print("\nDone. Double-click 'Path of Building (AI)' on the desktop to start.")
 
 
 if __name__ == "__main__":

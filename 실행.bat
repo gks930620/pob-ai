@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-rem Path of Building + Claude 실행. 폴더 안의 python 을 쓰고, 없으면 PC에 설치된 Python 을 씁니다.
+rem Path of Building + AI 실행. 폴더 안의 python 을 쓰고, 없으면 PC에 설치된 Python 을 씁니다.
 if exist "python\pythonw.exe" (
     start "" "python\pythonw.exe" -X utf8 start_pob.py
     goto :eof

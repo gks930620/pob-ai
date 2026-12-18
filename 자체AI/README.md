@@ -1,7 +1,7 @@
 # 자체 AI
 
 리그 상위 유저들의 빌드를 모아서, 그걸로 직접 학습시킨 AI를 만드는 곳입니다.
-Claude 연결 프로그램(이 폴더 바깥의 전부)과는 따로 움직입니다. 이 폴더를 통째로 지워도 PoB + Claude는 그대로 동작합니다.
+PoB 창의 자체 AI 버튼(`bridge/ai_panel.lua`, `bridge/ai_agent.py`)과 쉬운 PoB(`easy_pob/`)가 여기의 탐색(`탐색/search.lua`)과 학습한 모델(`data/<리그>/학습/model.pt`, 있을 때만)을 같이 씁니다. 모델은 하나이고 두 화면이 공유합니다.
 
 ## 자체 학습 AI가 뭔가
 
