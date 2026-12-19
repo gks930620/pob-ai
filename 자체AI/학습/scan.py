@@ -1,6 +1,8 @@
 """Make the material the model learns from.
 
     python 자체AI/학습/scan.py [--league Covens] [--variants 6] [--limit 100000]
+    python 자체AI/학습/scan.py --shard 0/4      one of 4 programs running side by side (0/4 .. 3/4)
+    python 자체AI/학습/scan.py --merge          after they all ended: put their parts into scan.jsonl
 
 For each collected build this asks Path of Building: "if this one node were added, or this one
 group of points removed, how would damage and toughness change?" for every possible change.
@@ -8,6 +10,8 @@ It asks the same for several unfinished versions of the build (some points taken
 so the model also sees builds that are not finished yet.
 
 Writes data/<league>/학습/scan.jsonl, one line per build state. Builds already done are skipped.
+A build takes 2 to 3 minutes, so many builds are best split over several programs with --shard:
+each takes its own share of the builds and writes its own scan.part<i>.jsonl.
 """
 from __future__ import annotations
 
@@ -46,24 +50,41 @@ def drop_outdated(folder: Path, target: Path, skipped: Path) -> None:
     print(f"kept {sum(first.values())} of {len(first)} scanned builds", flush=True)
 
 
-def main(league: str, variants: int, limit: int) -> None:
+def merge(league: str) -> None:
+    """Put the parts the side-by-side programs wrote into scan.jsonl and skipped.txt. Run it when none of them runs."""
+    out = DATA / league / "학습"
+    for part, whole in (("scan.part*.jsonl", "scan.jsonl"), ("skipped.part*.txt", "skipped.txt")):
+        for f in sorted(out.glob(part)):
+            text = f.read_text(encoding="utf-8")
+            with (out / whole).open("a", encoding="utf-8") as w:
+                w.write(text if text.endswith("\n") or not text else text + "\n")
+            f.unlink()
+            print(f"{f.name} -> {whole}: {text.count(chr(10))} lines", flush=True)
+
+
+def main(league: str, variants: int, limit: int, shard: tuple[int, int] | None = None) -> None:
     folder = DATA / league
     out = folder / "학습"
     out.mkdir(parents=True, exist_ok=True)
-    target = out / "scan.jsonl"
+    whole = out / "scan.jsonl"
     seen = set()
-    if target.exists():
-        drop_outdated(folder, target, out / "skipped.txt")
-        seen = {json.loads(line)["rank"] for line in target.open(encoding="utf-8") if line.strip()}
-    skipped = out / "skipped.txt"
-    if skipped.exists():
-        seen |= set(skipped.read_text(encoding="utf-8").split())
+    # one program alone tidies the whole table first; side by side they leave it alone and only add parts
+    if whole.exists() and not shard:
+        drop_outdated(folder, whole, out / "skipped.txt")
+    for f in [whole, *out.glob("scan.part*.jsonl")]:
+        if f.exists():
+            seen |= {json.loads(line)["rank"] for line in f.open(encoding="utf-8") if line.strip()}
+    for f in [out / "skipped.txt", *out.glob("skipped.part*.txt")]:
+        if f.exists():
+            seen |= set(f.read_text(encoding="utf-8").split())
+    target = out / f"scan.part{shard[0]}.jsonl" if shard else whole
+    skipped = out / (f"skipped.part{shard[0]}.txt" if shard else "skipped.txt")
     engine = PobEngine()
     engine.run((HERE.parent / "탐색" / "search.lua").read_text(encoding="utf-8"), name="search.lua")
     done, began = 0, time.time()
     with target.open("a", encoding="utf-8") as table, skipped.open("a", encoding="utf-8") as skip:
         for f in sorted((folder / "pob").glob("*.xml")):
-            if f.stem in seen or done >= limit:
+            if f.stem in seen or done >= limit or (shard and int(f.stem) % shard[1] != shard[0]):
                 continue
             xml = f.read_text(encoding="utf-8")
             try:
@@ -102,5 +123,10 @@ if __name__ == "__main__":
     p.add_argument("--league", default="Covens")
     p.add_argument("--variants", type=int, default=6)
     p.add_argument("--limit", type=int, default=100000)
+    p.add_argument("--shard", help="I/N: do only share I of N (builds whose rank leaves I when divided by N)")
+    p.add_argument("--merge", action="store_true", help="put the parts of the --shard programs into scan.jsonl")
     a = p.parse_args()
-    main(a.league, a.variants, a.limit)
+    if a.merge:
+        merge(a.league)
+    else:
+        main(a.league, a.variants, a.limit, tuple(int(x) for x in a.shard.split("/")) if a.shard else None)
