@@ -573,6 +573,13 @@ function bridge.easy_ai_round(dpsWeight, ehpWeight)
 	return r
 end
 
+-- Korean names for a list of item, gem and slot names (the suggestions of 자체AI/추천 come in English)
+function bridge.easy_names(list)
+	local out = {}
+	for _, name in ipairs(list or {}) do out[name] = SLOT_KO[name] or T(name) end
+	return out
+end
+
 function bridge.easy_ai_advise(protectJson, shortlistJson, tasteJson)
 	if search then search.advise(protectJson, shortlistJson, tasteJson) end
 	return true

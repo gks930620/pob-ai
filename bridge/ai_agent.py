@@ -147,6 +147,81 @@ class Agent:
         finally:
             self.status(g, False)
 
+    def suggest(self, g: GuiEngine, goal: str, budget, unit) -> None:
+        """Other unique items and support gems that raise the score, with the price asked on the trade site now."""
+        try:
+            if not SEARCH.exists() or not (OWN / "추천" / "recommend.py").exists():
+                self.say(g, "error", "추천 파일(자체AI/추천)이 없습니다. 업데이트.bat을 실행해 주세요.")
+                return
+            r = g.call("ai_load", SEARCH.as_posix())
+            if r.get("error"):
+                self.say(g, "error", r["error"])
+                return
+            if g.run("return tostring(search.gear_options ~= nil)") != "true":
+                self.say(g, "error", "PoB를 닫고 다시 실행해 주세요 (새 추천 기능을 읽어야 합니다).")
+                return
+            sys.path.insert(0, str(OWN / "추천"))
+            import recommend
+            self.status(g, True, "후보를 계산하는 중")
+            r = recommend.suggest(g, GOALS.get(goal, GOALS["balance"]), budget, unit=unit or "chaos",
+                                  say=lambda text: self.status(g, True, text),
+                                  stop=lambda: bool(g.call("ai_poll").get("stop")))
+            options = r.get("options") or []
+            if r.get("error") and not options:
+                self.say(g, "error", "점수를 낼 수 없습니다. 주 스킬과 장비가 있는지 확인하세요."
+                         if r["error"] == "nothing to score" else r["error"])
+                return
+            if not options:
+                self.say(g, "info", "점수가 오르는 후보를 찾지 못했습니다. 상위 유저들이 쓰는 것 중에서는 지금 장비와 젬이 이미 좋습니다.")
+                return
+            names = g.call("ai_names", sorted({x for o in options for x in (o["name"], o.get("was"), o.get("slot")) if x}))
+            ko = lambda n: names.get(n, n) if isinstance(names, dict) else n
+            rate = r.get("rate")
+            head = f"목표: {GOAL_NAME.get(goal, goal)}"
+            if budget is not None:
+                head += f" · 예산 {budget:g} {'디바인' if unit == 'divine' else '카오스'}"
+            if rate:
+                head += f"\n지금 1 디바인 = 약 {rate:g} 카오스"
+            self.say(g, "info", head)
+            for n, o in enumerate(options, 1):
+                what = (f"보조 젬: {ko(o['was'])} → {ko(o['name'])}" if o["kind"] == "gem"
+                        else f"{ko(o['slot'])}: {ko(o['was']) if o.get('was') else '(빈 칸)'} → {ko(o['name'])}")
+                p = o.get("price") or {}
+                if "chaos" in p:
+                    c = p["chaos"]
+                    cost = f"{c / rate:.1f} 디바인 ({c:.0f} 카오스)" if rate and c >= rate else f"{c:g} 카오스"
+                    price = f"지금 약 {cost} · 매물 {p.get('listed', 0)}개"
+                    if o.get("affordable") is False:
+                        price += " · 예산 초과"
+                else:
+                    price = f"가격 모름 ({p.get('error', '묻지 못함')})"
+                extra = []
+                if o.get("share") is not None:
+                    extra.append(f"상위 유저 {o['share'] * 100:.0f}%가 사용")
+                if (o.get("links") or 0) >= 6:
+                    extra.append("6링크 매물 기준")
+                if o["kind"] == "gem":
+                    extra.append(f"레벨 {o['level']} 이상 기준")
+                self.say(g, "step" if o.get("affordable") is not False else "info",
+                         f"{n}. {what}\n   점수 {o['pobPct']:+.1f}%  (피해 {o['dpsPct']:+.1f}%, 생존 {o['ehpPct']:+.1f}%)\n   {price}"
+                         + (f"\n   {' · '.join(extra)}" if extra else ""))
+            tail = "빌드는 바꾸지 않았습니다. 마음에 드는 것은 PoB에서 직접 바꿔 보세요.\n가격은 싼 매물 다섯 개의 가운데 값이고, 부른 값이라 실제 거래가와 다를 수 있습니다. 고유 아이템의 수치는 중간값으로 계산했습니다."
+            if r.get("note"):
+                tail += "\n" + r["note"]
+            if r.get("error"):
+                tail += "\n" + r["error"]
+            if not r.get("peers"):
+                tail += "\n이 스킬을 쓰는 상위 유저 자료가 적어, 같은 전직과 전체 유저가 많이 쓰는 고유 아이템으로 찾았습니다."
+            self.say(g, "result", tail)
+        except LuaError as ex:
+            log(f"suggestions stopped: {ex}")
+            self.say(g, "error", f"중간에 멈췄습니다: {ex}")
+        except Exception as ex:   # the trade site, a broken file: say it instead of leaving the panel waiting
+            log(f"suggestions failed: {ex!r}")
+            self.say(g, "error", f"추천하지 못했습니다: {str(ex)[:200]}")
+        finally:
+            self.status(g, False)
+
     def run(self, pob_pid: int) -> None:
         log(f"own-AI agent started for PoB pid {pob_pid}")
         while pid_alive(pob_pid):
@@ -160,7 +235,9 @@ class Agent:
                 r = g.call("ai_poll")
             except LuaError:
                 continue
-            if r.get("request"):
+            if r.get("request") and r.get("kind") == "suggest":
+                self.suggest(g, r["request"], r.get("budget"), r.get("unit"))
+            elif r.get("request"):
                 self.improve(g, r["request"])
         log("PoB closed; own-AI agent exiting")
 

@@ -525,6 +525,76 @@ async function openAi() {
   };
 }
 
+// ---------------------------------------------------------------- suggestions with prices
+async function openSuggest() {
+  const box = $("modalBox");
+  box.replaceChildren();
+  const head = el("div", "mhead");
+  const close = el("button", null, "닫기 ✕"); close.onclick = closeModal;
+  head.append(el("b", null, "자체 AI · 장비·젬 추천"), el("span", "grow"), close);
+  const body = el("div", "mbody");
+  body.append(el("p", null, "이 스킬을 쓰는 상위 유저들이 많이 쓰는 고유 아이템과 보조 젬을 하나씩 넣어 보고, PoB 점수가 오르는 것만 추립니다. 가격은 저장해 둔 값이 아니라 지금 한국 거래소에 물어본 값입니다."),
+    el("p", "dim", "가격을 묻는 데 후보 하나에 약 5초, 전부 1분쯤 걸립니다. 바꾸기를 눌러야 빌드가 바뀝니다."));
+  const row = el("div", "row");
+  const goal = el("select");
+  goal.append(new Option("피해와 생존을 고르게", "balance"), new Option("피해 위주", "dps"), new Option("생존 위주", "tank"));
+  const money = el("input"); money.type = "number"; money.min = "0"; money.placeholder = "제한 없음"; money.style.width = "110px";
+  const unit = el("select"); unit.append(new Option("디바인", "divine"), new Option("카오스", "chaos"));
+  const go = el("button", "primary", "추천 받기");
+  row.append(el("span", "dim", "목표"), goal, el("span", "dim", "예산"), money, unit, go);
+  const log = el("div", "ailog");
+  body.append(row, log);
+  box.append(head, body);
+  $("modal").classList.remove("hidden");
+  const pct = v => `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
+  const cost = (c, rate) => rate && c >= rate ? `${(c / rate).toFixed(1)} 디바인 (${Math.round(c)} 카오스)` : `${c} 카오스`;
+  let rate = null;   // chaos per divine, known after the first answer
+  go.onclick = async () => {
+    go.disabled = true;
+    log.replaceChildren(el("div", "dim", "후보를 계산하고 거래소에 가격을 묻는 중입니다… (1분쯤 걸립니다)"));
+    try {
+      const r = await call("suggest", [goal.value, money.value === "" ? null : Number(money.value), unit.value], false);
+      rate = r.rate || rate;
+      log.replaceChildren();
+      const ko = n => (r.names && r.names[n]) || n;
+      if (!r.options.length) log.append(el("div", null, "점수가 오르는 후보를 찾지 못했습니다. 상위 유저들이 쓰는 것 중에서는 지금 장비와 젬이 이미 좋습니다."));
+      for (const o of r.options) {
+        const line = el("div", "sug" + (o.affordable === false ? " over" : ""));
+        const what = o.kind === "gem" ? `보조 젬: ${ko(o.was)} → ${ko(o.name)}` : `${ko(o.slot)}: ${o.was ? ko(o.was) : "(빈 칸)"} → ${ko(o.name)}`;
+        line.append(el("b", null, what), el("span", "up", `  점수 ${pct(o.pobPct)}`), el("span", "dim", `  (피해 ${pct(o.dpsPct)}, 생존 ${pct(o.ehpPct)})`));
+        const p = o.price || {};
+        const second = el("div", "dim");
+        let text = p.chaos != null ? `지금 가격 약 ${cost(p.chaos, rate)} · 매물 ${p.listed}개` : `가격 모름 (${p.error || "묻지 못함"})`;
+        if (o.affordable === false) text += " · 예산을 넘습니다";
+        if (o.share != null) text += ` · 상위 유저 ${Math.round(o.share * 100)}%가 사용`;
+        if (o.links >= 6) text += " · 6링크 매물 기준";
+        if (o.kind === "gem") text += ` · 레벨 ${o.level} 이상 기준`;
+        second.textContent = text;
+        const use = el("button", null, "바꾸기");
+        use.onclick = async () => {
+          try {
+            await call("suggest_apply", [o]);
+            await loadTree();
+            toast(`${ko(o.name)}(으)로 바꿨습니다`, true);
+            use.textContent = "되돌리기";
+            use.onclick = async () => { await call("suggest_undo", []); await loadTree(); toast("되돌렸습니다", true); use.disabled = true; };
+            for (const b of log.querySelectorAll("button")) if (b !== use) b.disabled = true;   // the other numbers no longer hold
+            log.append(el("div", "aisum", "빌드가 바뀌어 나머지 후보의 점수는 더 이상 맞지 않습니다. 추천 받기를 다시 눌러 주세요."));
+          } catch (e) { toast(e.message); }
+        };
+        second.append(" ", use);
+        line.append(second);
+        log.append(line);
+      }
+      const notes = ["점수는 PoB 계산(피해 × 생존력)이고, 고유 아이템의 수치는 중간값으로 계산합니다. 가격은 싼 매물 다섯 개의 가운데 값이며, 부른 값이라 실제 거래가와 다를 수 있습니다."];
+      if (r.note) notes.push(r.note);
+      if (!r.peers) notes.push("이 스킬을 쓰는 상위 유저 자료가 적어, 같은 전직과 전체 유저가 많이 쓰는 고유 아이템으로 찾았습니다.");
+      log.append(el("div", "aisum", notes.join(" ")));
+    } catch (e) { log.replaceChildren(el("div", "down", "추천하지 못했습니다: " + e.message)); }
+    go.disabled = false;
+  };
+}
+
 // ---------------------------------------------------------------- settings
 async function openConfig(all) {
   const sections = await call("easy_config", [!!all], false);
@@ -830,6 +900,7 @@ $("btnSave").onclick = async () => { const r = await call("save", [$("buildName"
 $("btnCode").onclick = async () => { const r = await call("code", [], false); await navigator.clipboard.writeText(r.code); toast("PoB 코드를 복사했습니다. PoB의 '빌드 가져오기'에 붙여 넣을 수 있습니다.", true); };
 $("btnConfig").onclick = () => openConfig(false);
 $("btnAi").onclick = openAi;
+$("btnSuggest").onclick = openSuggest;
 $("btnUndo").onclick = () => call("easy_undo", [false]);
 $("btnRedo").onclick = () => call("easy_undo", [true]);
 $("btnFit").onclick = fitTree;

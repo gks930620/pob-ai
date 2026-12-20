@@ -57,10 +57,27 @@ end
 controls.start = new("ButtonControl"):ButtonControl(nil, {
 	function() local x = panelRect() return x + PAD end, 76, 150, 26 }, "트리 다듬기 시작", function()
 	ai.messages, ai.scroll = {}, 0
-	ai.request, ai.stop = ai.goal, false
+	ai.request, ai.kind, ai.stop = ai.goal, "tree", false
 	ai.busy, ai.status = true, "자체 AI를 부르는 중"
 end)
 controls.start.enabled = function() return not ai.busy end
+
+-- Suggestions that cost money (other unique items and support gems), priced on the trade site when asked
+local BUDGETS = { { nil, nil, "제한 없음" }, { 50, "chaos", "50 카오스" }, { 1, "divine", "1 디바인" }, { 5, "divine", "5 디바인" },
+	{ 20, "divine", "20 디바인" }, { 100, "divine", "100 디바인" } }
+ai.budget = 1
+controls.suggest = new("ButtonControl"):ButtonControl(nil, {
+	function() local x = panelRect() return x + PAD end, 108, 150, 26 }, "장비·젬 추천", function()
+	ai.messages, ai.scroll = {}, 0
+	ai.request, ai.kind, ai.stop = ai.goal, "suggest", false
+	ai.busy, ai.status = true, "자체 AI를 부르는 중"
+end)
+controls.suggest.enabled = function() return not ai.busy end
+controls.budget = new("ButtonControl"):ButtonControl(nil, {
+	function() local x = panelRect() return x + PAD + 156 end, 108, 180, 26 },
+	function() return "예산: " .. BUDGETS[ai.budget][3] end,
+	function() ai.budget = ai.budget % #BUDGETS + 1 end)
+controls.budget.enabled = function() return not ai.busy end
 controls.stop = new("ButtonControl"):ButtonControl(nil, {
 	function() local x = panelRect() return x + PAD + 156 end, 76, 80, 26 }, "멈추기", function()
 	ai.stop = true
@@ -217,7 +234,10 @@ local INTRO = "지금 열려 있는 빌드의 패시브 트리를 다듬습니�
 	.. "덜 중요한 노드를 빼고, 그 포인트를 PoB 점수(피해 x 생존력)가 가장 많이 오르는 곳에 다시 찍어 봅니다. "
 	.. "점수가 오를 때만 바꾸고, 장비·젬·포인트 수는 그대로 둡니다.\n\n"
 	.. "목표를 고르고 [트리 다듬기 시작]을 누르세요. 한 단계마다 몇 초씩 화면이 멈춥니다.\n"
-	.. "바뀐 트리가 마음에 안 들면 트리 탭에서 Ctrl+Z로 한 단계씩 되돌립니다."
+	.. "바뀐 트리가 마음에 안 들면 트리 탭에서 Ctrl+Z로 한 단계씩 되돌립니다.\n\n"
+	.. "[장비·젬 추천]은 이 스킬의 상위 유저들이 쓰는 고유 아이템과 보조 젬을 넣어 보고, 점수가 오르는 것을 "
+	.. "지금 한국 거래소 가격과 함께 알려 줍니다(1분쯤 걸립니다). 빌드는 바꾸지 않습니다. "
+	.. "옆의 예산 버튼을 누르면 예산이 바뀝니다."
 
 function panel.draw()
 	if Korean then Korean.quiet = 1 end -- the panel's own text is shown as written
@@ -235,11 +255,11 @@ function panel.draw()
 	SetDrawColor(0.35, 0.35, 0.35)
 	DrawImage(nil, x, y, 2, h)
 	DrawImage(nil, x, 34, w, 1)
-	DrawImage(nil, x, 110, w, 1)
+	DrawImage(nil, x, 142, w, 1)
 	SetDrawColor(1, 1, 1)
 	DrawString(x + PAD, 9, "LEFT", 18, "VAR BOLD", "^xD9A066자체 AI")
 
-	local top, bottom = 118, h - 12
+	local top, bottom = 150, h - 12
 	local maxW = w - PAD * 2 - 4
 	local all = {}
 	if #ai.messages == 0 and not ai.busy then
@@ -275,7 +295,9 @@ function panel.api.ai_poll()
 	ai.agentSeen = GetTime()
 	local goal = ai.request
 	ai.request = nil
-	return { request = goal, stop = ai.stop, open = ai.open, busy = ai.busy }
+	local b = BUDGETS[ai.budget]
+	return { request = goal, kind = ai.kind or "tree", budget = b[1], unit = b[2],
+		stop = ai.stop, open = ai.open, busy = ai.busy }
 end
 
 function panel.api.ai_push(role, text)
@@ -331,10 +353,29 @@ function panel.api.ai_round(dpsWeight, ehpWeight)
 	return r
 end
 
--- Open/close the panel and optionally start (used for testing)
-function panel.api.ai_open(open, goal)
+-- Names of items, gems and slots in the language shown
+local SLOT_KO = { ["Weapon 1"] = "무기", ["Weapon 2"] = "보조장비", Helmet = "투구", ["Body Armour"] = "갑옷", Gloves = "장갑",
+	Boots = "장화", Amulet = "목걸이", ["Ring 1"] = "반지 1", ["Ring 2"] = "반지 2", Belt = "허리띠",
+	["Flask 1"] = "플라스크 1", ["Flask 2"] = "플라스크 2", ["Flask 3"] = "플라스크 3", ["Flask 4"] = "플라스크 4", ["Flask 5"] = "플라스크 5" }
+function panel.api.ai_names(list)
+	local out = {}
+	for _, n in ipairs(list or {}) do
+		if Korean and Korean.on then
+			local ok, res = pcall(Korean.tr, n)
+			out[n] = SLOT_KO[n] or (ok and res) or n
+		else
+			out[n] = n
+		end
+	end
+	return out
+end
+
+-- Open/close the panel and optionally start (used for testing). kind: "tree" (default) or "suggest"
+function panel.api.ai_open(open, goal, kind, budget)
 	ai.open = open ~= false
+	if budget then ai.budget = budget end
 	if goal then
+		ai.kind = kind or "tree"
 		ai.goal, ai.request, ai.stop = goal, goal, false
 		ai.busy, ai.status = true, "자체 AI를 부르는 중"
 	end

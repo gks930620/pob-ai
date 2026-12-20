@@ -236,6 +236,34 @@ def api(fn: str, args: list) -> object:
             raise RuntimeError(r["error"])
         r["model"] = a is not None
         return r
+    if fn == "suggest":   # other unique items and support gems, with the price asked now (자체AI/추천)
+        if not SEARCH.exists():
+            raise RuntimeError("자체 AI 폴더(자체AI/탐색)가 없습니다.")
+        sys.path.insert(0, str(OWN_AI / "추천"))
+        import recommend
+        budget = float(args[1]) if len(args) > 1 and args[1] not in (None, "") else None
+        r = recommend.suggest(e, GOALS.get(args[0], GOALS["balance"]), budget, unit=args[2] if len(args) > 2 else "chaos")
+        if r.get("error") and not r.get("options"):
+            raise RuntimeError("점수를 낼 수 없습니다. 주 스킬과 장비가 있는지 확인하세요." if r["error"] == "nothing to score" else r["error"])
+        names = {x for o in r.get("options", []) for x in (o["name"], o.get("was"), o.get("slot")) if x}
+        r["names"] = e.call("easy_names", sorted(names))
+        return r
+    if fn == "suggest_apply":   # args: the option as suggest gave it
+        o = args[0]
+        STATE["before_suggestion"] = (e.export_xml(), e.run("return build.buildName"))
+        e._set_global("__easy_a", o.get("slot") or o.get("was") or "")
+        e._set_global("__easy_b", o["name"])
+        r = json.loads(e.run(f"return search.apply_{'gem' if o.get('kind') == 'gem' else 'item'}(__easy_a, __easy_b)"))
+        if r.get("error"):
+            raise RuntimeError("바꾸지 못했습니다.")
+        return r
+    if fn == "suggest_undo":
+        if not STATE.get("before_suggestion"):
+            raise RuntimeError("되돌릴 것이 없습니다.")
+        xml, name = STATE.pop("before_suggestion")
+        e.load_xml(xml, "build")
+        set_name(e, name)
+        return True
     if fn == "price":
         import trade
         r = trade.price(name=args[0], realm="kakao", limit=10, online=False)

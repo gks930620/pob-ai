@@ -26,7 +26,9 @@ TOP = ["VERSION", "사용법.txt", "start_pob.py", "install.py", "README.md", "�
        # Easy PoB (its own screen and saves) and the tree search of the own AI that it uses
        "쉬운PoB.bat", "easy_pob", "자체AI/탐색/search.lua",
        # the trained model as plain numbers and the code that runs it without PyTorch
-       "자체AI/모델"]
+       "자체AI/모델",
+       # suggestions for items and gems, priced on the trade site at the moment they are made
+       "자체AI/추천"]
 SKIP = ("__pycache__", "builds")   # folders that are made while running, never shipped
 
 

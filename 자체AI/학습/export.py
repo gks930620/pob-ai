@@ -3,6 +3,7 @@
     python 자체AI/학습/export.py [--league Covens]
 
 Reads data/<league>/학습/model.pt and writes 자체AI/모델/model.json, the file that goes into a release.
+Also writes 자체AI/모델/usage.json: which support gems and unique items the top players of each skill use.
 It holds the model's numbers, the names it knows (nodes, skills, ascendancies, weapon types) and the
 counts over all builds. Nothing about a single character or account is in it.
 Then both versions answer the same questions and the answers are compared.
@@ -43,7 +44,49 @@ class Asked:
         self.advice = code
 
 
+def usage(league: str) -> None:
+    """Count what the top players use, per main skill and per ascendancy: support gems linked to the
+    main skill and unique items worn. Shares only, no characters. The suggestions (추천/recommend.py)
+    try only what a fair share of them uses."""
+    skills, ascs, everyone, builds = {}, {}, {}, 0
+    for line in (HERE.parent / "data" / league / "summary.jsonl").open(encoding="utf-8"):
+        r = json.loads(line)
+        info = r.get("info") or {}
+        skill = info.get("mainSkill")
+        if not info.get("real") or not skill:
+            continue
+        builds += 1
+        uniques = {x["name"].split(", ")[0].removeprefix("Foulborn ") for x in r.get("items") or []
+                   if x.get("rarity") == "UNIQUE" and x.get("name") and "Swap" not in (x.get("slot") or "")
+                   and "Jewel" not in (x.get("slot") or "") and "Abyssal" not in (x.get("slot") or "")}
+        supports = set()
+        for g in r.get("skills") or []:
+            if any(x["name"] == skill or skill.startswith(x["name"]) for x in g["gems"] if not x.get("support")):
+                supports = {x["name"] for x in g["gems"] if x.get("support")}
+                break
+        for table, key in ((skills, skill), (ascs, info.get("ascendancy") or "?")):
+            t = table.setdefault(key, {"n": 0, "supports": {}, "uniques": {}})
+            t["n"] += 1
+            for name in uniques:
+                t["uniques"][name] = t["uniques"].get(name, 0) + 1
+            if table is skills:
+                for name in supports:
+                    t["supports"][name] = t["supports"].get(name, 0) + 1
+        for name in uniques:
+            everyone[name] = everyone.get(name, 0) + 1
+    def shares(t):   # leave out what a single player uses
+        return {"n": t["n"], **{k: {name: short(c / t["n"]) for name, c in t[k].items() if c >= 2}
+                                for k in ("supports", "uniques") if k in t}}
+    out = {"builds": builds, "skills": {k: shares(t) for k, t in skills.items() if t["n"] >= 3},
+           "ascs": {k: {"n": t["n"], "uniques": shares(t)["uniques"]} for k, t in ascs.items() if t["n"] >= 3},
+           "all": {"n": builds, "uniques": {name: short(c / builds) for name, c in everyone.items() if c >= 5}}}
+    target = OUT.parent / "usage.json"
+    target.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    print(f"{target}: {target.stat().st_size / 1e3:.0f} KB, {builds} builds, {len(out['skills'])} skills")
+
+
 def main(league: str) -> None:
+    usage(league)
     folder = HERE.parent / "data" / league / "학습"
     blob = torch.load(folder / "model.pt", map_location="cpu")
     P = blob["priors"]

@@ -503,7 +503,10 @@ end
 local function gemLiking(t) return math.exp((search.gemBeta or 1.0) * t) end
 
 local function allowed(g)
-	for _, pat in ipairs(PRICEY) do if g.name:find(pat) then return false end end
+	-- search.priced: the caller looks every suggestion up on the trade site, so expensive gems may be named
+	if not search.priced then
+		for _, pat in ipairs(PRICEY) do if g.name:find(pat) then return false end end
+	end
 	for _, pat in ipairs(PLAYSTYLE_NAMES) do if g.name:find(pat) then return false end end
 	local tags = g.tagString or ""
 	for _, t in ipairs(PLAYSTYLE) do if tags:find(t) then return false end end
@@ -578,3 +581,178 @@ function search.gem_round(dpsWeight, ehpWeight, tasteJson, top)
 	recalc()
 	return dkjson.encode({ improved = false, tried = #ranked })
 end
+
+-- ---------------------------------------------------------------------------
+-- Suggestions that cost money: other unique items and other support gems.
+-- Nothing is changed here. The caller gets a list, asks the trade site what each one costs
+-- at that moment, and the player decides (search.apply_item / search.apply_gem).
+-- ---------------------------------------------------------------------------
+local GEAR_SLOTS = { "Weapon 1", "Weapon 2", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt",
+	"Flask 1", "Flask 2", "Flask 3", "Flask 4", "Flask 5" }
+
+local function uniqueTitle(item)
+	return ((item.title or item.name or ""):gsub("^Foulborn ", ""))
+end
+
+local function waitForItems()
+	local guard = 0
+	while main.uniqueDB and (main.uniqueDB.loading or (main.rareDB and main.rareDB.loading)) and guard < 2000 do
+		runCallback("OnFrame")
+		guard = guard + 1
+	end
+end
+
+-- the most gems one skill has in this slot: an item for it needs that many linked sockets
+local function linksIn(slotName)
+	local n = 0
+	for _, g in ipairs(build.skillsTab.socketGroupList) do
+		if g.slot == slotName and g.enabled ~= false and #g.gemList > n then n = #g.gemList end
+	end
+	return math.min(n, 6)
+end
+
+-- likedJson: { [unique name] = share of top players who wear it }. Only those are tried: PoB's numbers
+-- alone would name items that change how the build is played.
+function search.gear_options(dpsWeight, ehpWeight, likedJson, top)
+	W.dps, W.ehp = dpsWeight or 1, ehpWeight or 1
+	local liked = likedJson and dkjson.decode(likedJson) or nil
+	waitForItems()
+	recalc()
+	local calc, base = build.calcsTab:GetMiscCalculator()
+	local s0, p0 = score(base), problems(base)
+	if s0 <= 0 then return dkjson.encode({ error = "nothing to score" }) end
+	local bestBy = {}
+	for _, slotName in ipairs(GEAR_SLOTS) do
+		local slot = build.itemsTab.slots[slotName]
+		local cur = slot and build.itemsTab.items[slot.selItemId]
+		if slot then
+			for _, item in pairs(main.uniqueDB.list) do
+				local title = uniqueTitle(item)
+				if (not liked or liked[title]) and not (cur and uniqueTitle(cur) == title)
+					and build.itemsTab:IsItemValidForSlot(item, slotName) then
+					local ok, o = pcall(calc, { repSlotName = slotName, repItem = item }, false)
+					search.calcs = (search.calcs or 0) + 1
+					if ok and o and problems(o) <= p0 then
+						local s = score(o)
+						if s > s0 * 1.005 and (not bestBy[title] or s > bestBy[title].s) then
+							bestBy[title] = { s = s, kind = "item", slot = slotName, name = title, base = item.baseName,
+								was = cur and (cur.title or cur.name) or nil, wasRarity = cur and cur.rarity or nil,
+								pobPct = (s / s0 - 1) * 100, dps = dpsOf(o), ehp = ehpOf(o),
+								dpsPct = (dpsOf(o) / math.max(dpsOf(base), 1) - 1) * 100,
+								ehpPct = (ehpOf(o) / math.max(ehpOf(base), 1) - 1) * 100,
+								links = linksIn(slotName), share = liked and liked[title] or nil }
+						end
+					end
+				end
+			end
+		end
+	end
+	local list = {}
+	for _, v in pairs(bestBy) do list[#list + 1] = v end
+	table.sort(list, function(a, b) return a.s > b.s end)
+	local out = {}
+	for i = 1, math.min(top or 12, #list) do list[i].s = nil out[i] = list[i] end
+	return dkjson.encode({ options = out, dps = dpsOf(base), ehp = ehpOf(base) }, { empty_table_as_array = true })
+end
+
+function search.apply_item(slotName, title)
+	waitForItems()
+	local slot = build.itemsTab.slots[slotName]
+	if not slot then return dkjson.encode({ error = "unknown slot" }) end
+	for _, item in pairs(main.uniqueDB.list) do
+		if uniqueTitle(item) == title and build.itemsTab:IsItemValidForSlot(item, slotName) then
+			local made = new("Item"):Item(item.raw)
+			build.itemsTab:AddItem(made, true)
+			slot:SetSelItemId(made.id)
+			build.itemsTab:PopulateSlots()
+			build.itemsTab:AddUndoState()
+			recalc()
+			local o = build.calcsTab.mainOutput
+			return dkjson.encode({ ok = true, dps = dpsOf(o), ehp = ehpOf(o) })
+		end
+	end
+	return dkjson.encode({ error = "item not found" })
+end
+
+-- Other supports for the main skill: for each promising one, the support it would best replace.
+function search.gem_options(dpsWeight, ehpWeight, tasteJson, top)
+	W.dps, W.ehp = dpsWeight or 1, ehpWeight or 1
+	if tasteJson then search.gemTaste = dkjson.decode(tasteJson) end
+	top = top or 8
+	local group = build.skillsTab.socketGroupList[build.mainSocketGroup]
+	if not group then return dkjson.encode({ options = {} }, { empty_table_as_array = true }) end
+	local saved = group.gemList
+	local function try(list)
+		group.gemList = list
+		build.skillsTab:ProcessSocketGroup(group)
+		return fullCalc()
+	end
+	local base = fullCalc()
+	if not base or score(base) <= 0 then return dkjson.encode({ error = "nothing to score" }) end
+	local s0, p0 = score(base), problems(base)
+	local present = {}
+	for _, g in ipairs(saved) do present[g.nameSpec] = true end
+	search.priced = true
+	local ranked = {}
+	for _, g in pairs(build.data.gems) do
+		local ge = g.grantedEffect
+		if ge and ge.support and not ge.hideFromGemList and not present[g.name] and allowed(g) then
+			local list = {}
+			for i, x in ipairs(saved) do list[i] = x end
+			list[#list + 1] = newGem(g)
+			local o = try(list)
+			if o and score(o) > s0 then ranked[#ranked + 1] = { g = g, s = score(o) } end
+		end
+	end
+	search.priced = nil
+	table.sort(ranked, function(a, b) return a.s > b.s end)
+	local out = {}
+	for k = 1, math.min(top, #ranked) do
+		local g, best = ranked[k].g
+		for i, old in ipairs(saved) do
+			local ge = old.gemData and old.gemData.grantedEffect
+			if ge and ge.support and old.enabled ~= false then
+				local list = {}
+				for j, x in ipairs(saved) do list[j] = x end
+				list[i] = newGem(g, nil, old.quality)
+				local o = try(list)
+				if o and problems(o) <= p0 and score(o) > s0 * 1.005 and (not best or score(o) > best.s) then
+					best = { s = score(o), kind = "gem", name = g.name, was = old.nameSpec, level = list[i].level,
+						pobPct = (score(o) / s0 - 1) * 100, dps = dpsOf(o), ehp = ehpOf(o),
+						dpsPct = (dpsOf(o) / math.max(dpsOf(base), 1) - 1) * 100,
+						ehpPct = (ehpOf(o) / math.max(ehpOf(base), 1) - 1) * 100,
+						share = search.gemTaste and search.gemTaste[g.name] and (search.gemTaste[g.name] + 0.5) or nil }
+				end
+			end
+		end
+		if best then out[#out + 1] = best end
+	end
+	group.gemList = saved
+	build.skillsTab:ProcessSocketGroup(group)
+	recalc()
+	table.sort(out, function(a, b) return a.s > b.s end)
+	for _, v in ipairs(out) do v.s = nil end
+	return dkjson.encode({ options = out }, { empty_table_as_array = true })
+end
+
+function search.apply_gem(was, name)
+	local group = build.skillsTab.socketGroupList[build.mainSocketGroup]
+	local found
+	for _, g in pairs(build.data.gems) do if g.name == name then found = g break end end
+	if not group or not found then return dkjson.encode({ error = "gem not found" }) end
+	for i, old in ipairs(group.gemList) do
+		if old.nameSpec == was then
+			local list = {}
+			for j, x in ipairs(group.gemList) do list[j] = x end
+			list[i] = newGem(found, nil, old.quality)
+			group.gemList = list
+			build.skillsTab:ProcessSocketGroup(group)
+			build.skillsTab:AddUndoState()
+			recalc()
+			local o = build.calcsTab.mainOutput
+			return dkjson.encode({ ok = true, dps = dpsOf(o), ehp = ehpOf(o) })
+		end
+	end
+	return dkjson.encode({ error = "the gem to replace is not in the main skill" })
+end
+

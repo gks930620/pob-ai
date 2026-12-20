@@ -175,7 +175,8 @@ def _summary(item: dict) -> dict:
 
 def price(name: str | None = None, base: str | None = None, stats: list | None = None, realm: str | None = None,
           league: str | None = None, limit: int = 10, online: bool = True, corrupted: bool | None = None,
-          min_links: int | None = None, details: bool = False, foulborn: bool | None = None) -> dict:
+          min_links: int | None = None, details: bool = False, foulborn: bool | None = None,
+          gem_level: int | None = None) -> dict:
     realm = _realm(realm)
     league = league or current_league(realm)
     names = _local_names(realm)
@@ -210,6 +211,8 @@ def price(name: str | None = None, base: str | None = None, stats: list | None =
         misc["mutated"] = {"option": "true" if foulborn else "false"}
     if min_links:
         sockets["links"] = {"min": min_links}
+    if gem_level:
+        misc["gem_level"] = {"min": gem_level}
     if misc or sockets:
         query["filters"] = {}
         if misc:
