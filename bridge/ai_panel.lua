@@ -312,7 +312,11 @@ end
 function panel.api.ai_status(busy, status)
 	ai.agentSeen = GetTime()
 	ai.busy, ai.status = busy and true or false, status
-	if not ai.busy then ai.stop = false end
+	if not ai.busy then
+		ai.stop = false
+		-- a list of suggestions is read from its first line (the set to buy together); tree steps from the latest
+		if ai.kind == "suggest" then ai.scroll = math.huge end
+	end
 	return true
 end
 

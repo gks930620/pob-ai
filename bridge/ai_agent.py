@@ -203,6 +203,7 @@ class Agent:
                 head += f" · 예산 {budget:g} {'디바인' if unit == 'divine' else '카오스'}"
             if rate:
                 head += f"\n지금 1 디바인 = 약 {rate:g} 카오스"
+            head += "\n목록이 길면 이 창 위에서 마우스 휠로 내려 보세요."
             self.say(g, "info", head)
             b = r.get("bundle")
             if b:   # a set to buy together comes first
