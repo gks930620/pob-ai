@@ -28,4 +28,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: >
           gh release create "${{ github.ref_name }}" dist/PoB-Claude.zip dist/app_manifest.json
-          --title "PoB + Claude ${{ github.ref_name }}" --notes-file .github/release_notes.md
+          --title "PoB + AI ${{ github.ref_name }}" --notes-file .github/release_notes.md

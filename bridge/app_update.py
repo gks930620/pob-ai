@@ -24,7 +24,9 @@ MANIFEST = ROOT / "app_manifest.json"
 # what a release consists of besides bridge/*.py and bridge/*.lua
 TOP = ["VERSION", "사용법.txt", "start_pob.py", "install.py", "README.md", "실행.bat", "설치.bat", "업데이트.bat", "사용자_문서",
        # Easy PoB (its own screen and saves) and the tree search of the own AI that it uses
-       "쉬운PoB.bat", "easy_pob", "자체AI/탐색/search.lua"]
+       "쉬운PoB.bat", "easy_pob", "자체AI/탐색/search.lua",
+       # the trained model as plain numbers and the code that runs it without PyTorch
+       "자체AI/모델"]
 SKIP = ("__pycache__", "builds")   # folders that are made while running, never shipped
 
 
@@ -72,6 +74,16 @@ def local() -> dict:
 
 def local_version() -> str:
     return local().get("version", "")
+
+
+def newer(new: str, have: str) -> bool:
+    """Is version "new" later than "have"? An unreadable or missing "have" counts as older."""
+    def parts(v: str):
+        return [int(x) for x in v.split(".")]
+    try:
+        return parts(new) > parts(have)
+    except ValueError:
+        return new != have
 
 
 def latest(timeout: int = 30) -> dict:

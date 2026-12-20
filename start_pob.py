@@ -88,8 +88,8 @@ def offer_app_update(seen: dict) -> bool:
     except Exception:
         return False  # offline, or no release published yet
     have = app_update.local_version()
-    if new["version"] == have or seen.get("skipped_app") == new["version"]:
-        return False
+    if not app_update.newer(new["version"], have) or seen.get("skipped_app") == new["version"]:
+        return False  # the same, or this copy is ahead of the last release
     if not progress_win.ask(TITLE, f"PoB + AI 새 버전이 나왔습니다.\n\n현재 {have or '?'}  →  새 버전 {new['version']}\n\n"
                                    "지금 업데이트할까요? 바뀐 파일만 내려받습니다."):
         seen["skipped_app"] = new["version"]  # 업데이트.bat does it any time

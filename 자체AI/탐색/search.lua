@@ -260,7 +260,8 @@ local function spend(points, skip)
 				local o = calc({ addNodes = add }, false)
 				search.calcs = search.calcs + 1
 				local gain = (score(o) * liking(taste(node.path)) - s0) / node.pathDist
-				local enough = gain > 0 or (wide and score(o) >= s0)
+				-- "not worse" allows for rounding: a node that changes nothing can come out a hair under s0
+				local enough = gain > 0 or (wide and score(o) >= s0 * (1 - 1e-9))
 				if problems(o) <= p0 and enough and (not bestGain or gain > bestGain) then best, bestGain = node, gain end
 			end
 		end
@@ -287,6 +288,9 @@ function search.round(dpsWeight, ehpWeight, maxPoints, tries)
 	local before = build.calcsTab.mainOutput
 	local s0, p0 = score(before), problems(before)
 	if s0 <= 0 then return dkjson.encode({ error = "nothing to score" }) end
+	-- The newest undo state is the tree as it is now, but the one PoB makes while loading a build is
+	-- taken before the cluster jewel nodes exist and lacks them. Take it again, so "undo everything" is complete.
+	if build.spec.undo and build.spec.undo[1] then build.spec.undo[1] = build.spec:CreateUndoState() end
 	local list, tried = removable(maxPoints), 0
 	for i = 1, math.min(tries, #list) do
 		local cand = list[i]
@@ -298,13 +302,29 @@ function search.round(dpsWeight, ehpWeight, maxPoints, tries)
 		build.spec:DeallocNode(cand.node)
 		recalc()
 		local picked, liked = spend(cand.points, skip)
+		-- what a pick really costs can differ from what its path said (shared path nodes, a mastery that
+		-- went with the removal): count what is free now and spend that too, so no point is left over
+		local free = usedBefore - build.spec:CountAllocNodes()
+		if free > 0 then
+			local more, liked2 = spend(free, skip)
+			for _, name in ipairs(more) do picked[#picked + 1] = name end
+			liked = liked + liked2
+		end
 		local after = build.calcsTab.mainOutput
 		local s1 = score(after)
 		local felt = s1 * liking(liked - cand.taste)   -- the PoB score with the taste bonus
 		-- never end up with more points than before (re-pathing can make a pick cost more than it said)
 		-- taste protects what players value, but a change is only made when PoB's own score does not fall
 		if felt > s0 * 1.001 and s1 >= s0 and problems(after) <= p0 and #picked > 0 and build.spec:CountAllocNodes() <= usedBefore then
-			build.spec:AddUndoState()
+			-- PoB remembers every cluster jewel node that was ever allocated and its undo allocates them all
+			-- again, also the ones taken out here (Ctrl+Z then showed more points than the build has).
+			-- Keep that list to what is allocated now, so each undo step is exactly the tree of that step.
+			local spec, kept = build.spec, {}
+			for _, id in ipairs(spec.allocExtendedNodes or {}) do
+				if spec.allocNodes[id] then kept[#kept + 1] = id end
+			end
+			spec.allocExtendedNodes = kept
+			spec:AddUndoState()
 			return dkjson.encode({ improved = true, removed = cand.names, points = cand.points, added = picked,
 				gainPct = (felt / s0 - 1) * 100, pobPct = (s1 / s0 - 1) * 100, tasteChange = liked - cand.taste,
 				dps = dpsOf(after), ehp = ehpOf(after), tried = tried })

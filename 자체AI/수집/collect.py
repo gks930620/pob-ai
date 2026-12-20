@@ -1,7 +1,7 @@
 """Collect the builds of the league's top characters from the game's official site.
 
     python 자체AI/수집/collect.py ladder  [--league Covens] [--top 2000]
-    python 자체AI/수집/collect.py builds  [--league Covens] [--limit 500]
+    python 자체AI/수집/collect.py builds  [--league Covens] [--limit 500] [--to-rank 10000]
     python 자체AI/수집/collect.py status  [--league Covens]
 
 Step 1 (ladder) saves who is on the ladder. Step 2 (builds) downloads, for each character
@@ -149,7 +149,7 @@ def entries(league: str) -> list[dict]:
     return [json.loads(line) for line in path.open(encoding="utf-8") if line.strip()]
 
 
-def builds(league: str, limit: int) -> None:
+def builds(league: str, limit: int, to_rank: int = 0) -> None:
     raw = DATA / league / "raw"
     raw.mkdir(parents=True, exist_ok=True)
     skipped = DATA / league / "unavailable.txt"
@@ -160,6 +160,8 @@ def builds(league: str, limit: int) -> None:
         if done >= limit:
             break
         rank = e["rank"]
+        if to_rank and rank > to_rank:
+            continue
         target = raw / f"{rank:05d}.json"
         if target.exists() or str(rank) in gone or not e.get("public"):
             continue
@@ -192,5 +194,6 @@ if __name__ == "__main__":
     p.add_argument("--league", default="Covens")
     p.add_argument("--top", type=int, default=2000, help="ladder: how many ranks to list")
     p.add_argument("--limit", type=int, default=500, help="builds: how many to download in this run")
+    p.add_argument("--to-rank", type=int, default=0, help="builds: leave out characters below this ladder rank")
     a = p.parse_args()
-    {"ladder": lambda: ladder(a.league, a.top), "builds": lambda: builds(a.league, a.limit), "status": lambda: status(a.league)}[a.step]()
+    {"ladder": lambda: ladder(a.league, a.top), "builds": lambda: builds(a.league, a.limit, a.to_rank), "status": lambda: status(a.league)}[a.step]()

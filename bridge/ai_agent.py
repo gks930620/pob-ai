@@ -3,7 +3,7 @@
 When [트리 다듬기 시작] is pressed in the panel, this picks the request up through the bridge
 socket and runs the tree search of 자체AI/탐색/search.lua on the build shown in the window,
 one round at a time, writing each change into the panel. When the trained model
-(자체AI/data/<league>/학습/model.pt) and PyTorch are on this PC, the model advises every round;
+is there (자체AI/모델/model.json, or one trained on this PC), the model advises every round;
 without them the search still works on Path of Building's own numbers.
 
 Nothing leaves this PC: no account, no subscription, no internet.
@@ -72,15 +72,14 @@ class Agent:
         """The trained model, when this PC has one and can run it."""
         if self._advisor is None:
             self._advisor = False
-            models = sorted(OWN.glob("data/*/학습/model.pt"), key=lambda p: p.stat().st_mtime, reverse=True)
-            if models:
-                try:
-                    sys.path.insert(0, str(OWN / "학습"))
-                    from advisor import Advisor
-                    self._advisor = Advisor(models[0])
-                    log(f"model loaded: {models[0]}")
-                except Exception as ex:  # no PyTorch, or a model from an older version
-                    log(f"model not used: {ex!r}")
+            try:
+                sys.path.insert(0, str(OWN / "모델"))
+                from lite import find
+                found, where = find(OWN)
+                self._advisor = found or False
+                log(f"model loaded: {where}" if found else f"model not used: {where}")
+            except Exception as ex:  # a release without the model folder
+                log(f"model not used: {ex!r}")
         return self._advisor or None
 
     def say(self, g: GuiEngine, role: str, text: str) -> None:

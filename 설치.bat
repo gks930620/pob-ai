@@ -44,14 +44,6 @@ if errorlevel 1 goto :failed
 
 :done
 echo.
-echo  [!] Claude Code가 설치되어 있지 않습니다.
-echo      PoB 안에서 Claude에게 질문하려면 Claude Code가 필요합니다.
-echo      설치 방법: https://claude.com/claude-code
-echo      설치 후 명령 프롬프트에서 claude 를 한 번 실행해 로그인하고,
-echo      "설치.bat"을 다시 실행해 주세요.
-
-:done
-echo.
 echo  끝났습니다. 바탕화면의 "Path of Building (AI)" 아이콘을 더블클릭하세요.
 goto :end
 

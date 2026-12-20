@@ -88,19 +88,20 @@ _advisor: object = None   # None = not tried yet, False = not available
 
 
 def advisor():
-    """The trained model, when this PC has one (자체AI/data/<league>/학습/model.pt) and PyTorch to run it.
+    """The trained model: the one that came with the program (자체AI/모델/model.json), or a newer one trained on this PC.
     Without it the search still works: it then relies on PoB's numbers alone."""
     global _advisor
     if _advisor is None:
         _advisor = False
-        models = sorted((OWN_AI / "data").glob("*/학습/model.pt"), key=lambda f: -f.stat().st_mtime) if (OWN_AI / "data").is_dir() else []
-        if models:
-            try:
-                sys.path.insert(0, str(OWN_AI / "학습"))
-                from advisor import Advisor
-                _advisor = Advisor(models[0])
-            except Exception as ex:
-                say(f"학습한 모델 없이 탐색만 합니다 ({type(ex).__name__}: {str(ex)[:120]})")
+        try:
+            sys.path.insert(0, str(OWN_AI / "모델"))
+            from lite import find
+            found, where = find(OWN_AI)
+            _advisor = found or False
+            if not found:
+                say(f"학습한 모델 없이 탐색만 합니다 ({where})")
+        except Exception as ex:   # a copy without the model folder
+            say(f"학습한 모델 없이 탐색만 합니다 ({type(ex).__name__}: {str(ex)[:120]})")
     return _advisor or None
 
 

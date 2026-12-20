@@ -60,7 +60,7 @@ def update_app() -> None:
         return
     try:
         new = app_update.latest()
-        if new["version"] == app_update.local_version():
+        if not app_update.newer(new["version"], app_update.local_version()):
             print(f"[ok] PoB + AI is already the newest release ({new['version']})")
             return
         result = app_update.update(new, lambda d, t, n: print(f"     {d}/{t} {n[:70]}") if n else None)
