@@ -138,6 +138,24 @@ class Agent:
                 first = first or r
                 self.say(g, "step", f"{changes}. 뺌: {', '.join(r['removed']) or '작은 노드'}\n   찍음: {', '.join(r['added'])}\n"
                                     f"   점수 +{r['pobPct']:.1f}%  (피해 {big(r['dps'])}, 실질 생명력 {big(r['ehp'])})")
+            # the tree is done: see whether an allocated mastery has a better effect (costs no points)
+            if (OWN / "추천" / "recommend.py").exists() and g.run("return tostring(search.mastery_round ~= nil)") == "true":
+                sys.path.insert(0, str(OWN / "추천"))
+                import recommend
+                for _ in range(5):
+                    if g.call("ai_poll").get("stop"):
+                        break
+                    self.status(g, True, f"마스터리를 살펴보는 중 (바뀐 곳 {changes}개)")
+                    m = recommend.mastery_round(g, w)
+                    if not m.get("improved"):
+                        break
+                    g.run("build.buildFlag = true")
+                    changes += 1
+                    last = m
+                    names = g.call("ai_names", [m["mastery"], m["was"], m["now"]])
+                    ko = lambda n: names.get(n, n) if isinstance(names, dict) else n
+                    self.say(g, "step", f"{changes}. 마스터리 {ko(m['mastery'])}\n   전: {ko(m['was'])}\n   후: {ko(m['now'])}\n"
+                                        f"   점수 +{m['pobPct']:.1f}%  (피해 {big(m['dps'])}, 실질 생명력 {big(m['ehp'])})")
             if changes:
                 self.say(g, "result", f"{changes}곳을 바꿨습니다. 지금 피해 {big(last['dps'])}, 실질 생명력 {big(last['ehp'])}.\n"
                                       "마음에 안 들면 트리 탭에서 Ctrl+Z로 한 단계씩 되돌리세요. 저장은 직접 하셔야 남습니다.")
@@ -157,7 +175,7 @@ class Agent:
             if r.get("error"):
                 self.say(g, "error", r["error"])
                 return
-            if g.run("return tostring(search.gear_options ~= nil)") != "true":
+            if g.run("return tostring(search.bundle ~= nil)") != "true":
                 self.say(g, "error", "PoB를 닫고 다시 실행해 주세요 (새 추천 기능을 읽어야 합니다).")
                 return
             sys.path.insert(0, str(OWN / "추천"))
@@ -171,26 +189,32 @@ class Agent:
                 self.say(g, "error", "점수를 낼 수 없습니다. 주 스킬과 장비가 있는지 확인하세요."
                          if r["error"] == "nothing to score" else r["error"])
                 return
-            if not options:
-                self.say(g, "info", "점수가 오르는 후보를 찾지 못했습니다. 상위 유저들이 쓰는 것 중에서는 지금 장비와 젬이 이미 좋습니다.")
-                return
-            names = g.call("ai_names", sorted({x for o in options for x in (o["name"], o.get("was"), o.get("slot")) if x}))
+            wanted = {x for o in options for x in (o["name"], o.get("was"), o.get("slot")) if x}
+            wanted |= {x for o in options for roll in o.get("rolls") or [] for x in (roll["want"], roll["best"])}
+            wanted |= {n["slot"] for n in r.get("rareNotes") or []}
+            names = g.call("ai_names", sorted(wanted))
             ko = lambda n: names.get(n, n) if isinstance(names, dict) else n
             rate = r.get("rate")
+            cost = lambda c: f"{c / rate:.1f} 디바인 ({c:.0f} 카오스)" if rate and c >= rate else f"{c:g} 카오스"
+            title = lambda o: (f"보조 젬: {ko(o['was'])} → {ko(o['name'])}" if o["kind"] == "gem" else
+                               f"{ko(o['slot'])}{' (희귀)' if o['kind'] == 'rare' else ''}: {ko(o['was']) if o.get('was') else '(빈 칸)'} → {ko(o['name'])}")
             head = f"목표: {GOAL_NAME.get(goal, goal)}"
             if budget is not None:
                 head += f" · 예산 {budget:g} {'디바인' if unit == 'divine' else '카오스'}"
             if rate:
                 head += f"\n지금 1 디바인 = 약 {rate:g} 카오스"
             self.say(g, "info", head)
+            b = r.get("bundle")
+            if b:   # a set to buy together comes first
+                lines = [f"{'예산 안에서 ' if budget is not None else ''}같이 사면 좋은 묶음: 점수 {b['pobPct']:+.1f}%  (피해 {b['dpsPct']:+.1f}%, 생존 {b['ehpPct']:+.1f}%)",
+                         f"합계 약 {cost(b['cost'])}"]
+                for i, st in enumerate(b["steps"], 1):
+                    lines.append(f"   {i}) {title(options[st['index']])} · 여기까지 {st['totalPct']:+.1f}%")
+                self.say(g, "result", "\n".join(lines))
             for n, o in enumerate(options, 1):
-                what = (f"보조 젬: {ko(o['was'])} → {ko(o['name'])}" if o["kind"] == "gem"
-                        else f"{ko(o['slot'])}: {ko(o['was']) if o.get('was') else '(빈 칸)'} → {ko(o['name'])}")
                 p = o.get("price") or {}
                 if "chaos" in p:
-                    c = p["chaos"]
-                    cost = f"{c / rate:.1f} 디바인 ({c:.0f} 카오스)" if rate and c >= rate else f"{c:g} 카오스"
-                    price = f"지금 약 {cost} · 매물 {p.get('listed', 0)}개"
+                    price = f"지금 약 {cost(p['chaos'])} · 매물 {p.get('listed', 0)}개"
                     if o.get("affordable") is False:
                         price += " · 예산 초과"
                 else:
@@ -202,10 +226,27 @@ class Agent:
                     extra.append("6링크 매물 기준")
                 if o["kind"] == "gem":
                     extra.append(f"레벨 {o['level']} 이상 기준")
-                self.say(g, "step" if o.get("affordable") is not False else "info",
-                         f"{n}. {what}\n   점수 {o['pobPct']:+.1f}%  (피해 {o['dpsPct']:+.1f}%, 생존 {o['ehpPct']:+.1f}%)\n   {price}"
-                         + (f"\n   {' · '.join(extra)}" if extra else ""))
-            tail = "빌드는 바꾸지 않았습니다. 마음에 드는 것은 PoB에서 직접 바꿔 보세요.\n가격은 싼 매물 다섯 개의 가운데 값이고, 부른 값이라 실제 거래가와 다를 수 있습니다. 고유 아이템의 수치는 중간값으로 계산했습니다."
+                text = (f"{n}. {title(o)}\n   점수 {o['pobPct']:+.1f}%  (피해 {o['dpsPct']:+.1f}%, 생존 {o['ehpPct']:+.1f}%)\n   {price}"
+                        + (f"\n   {' · '.join(extra)}" if extra else ""))
+                if o["kind"] == "item" and o.get("lowPct") is not None:
+                    rolls = [x for x in o.get("rolls") or [] if x["spread"] >= 1]
+                    if o["highPct"] - o["lowPct"] >= 0.2:
+                        text += f"\n   수치에 따라 점수 {o['lowPct']:+.1f}% ~ {o['highPct']:+.1f}%"
+                    if rolls:
+                        text += "\n   살 때 볼 옵션: " + ", ".join(
+                            f"{ko(x['want'])} {'이상' if x['higherIsBetter'] else '이하'} (최고 {ko(x['best'])})" for x in rolls)
+                    if p.get("rolls"):
+                        text += "\n   가격은 이 수치 이상인 매물 기준"
+                if o["kind"] == "rare":
+                    text += "\n   매물 옵션: " + " · ".join(o["mods"])
+                    text += "\n   찾은 조건: " + ", ".join(f"{x['label']} {x['min']} 이상" for x in o["need"])
+                self.say(g, "step" if o.get("affordable") is not False else "info", text)
+            for note in r.get("rareNotes") or []:
+                self.say(g, "info", f"{ko(note['slot'])} (희귀): " + ", ".join(f"{x['label']} {x['min']} 이상" for x in note["need"])
+                         + f" 조건으로 {note['listed']}개를 찾아 {len(note['tried'])}개를 계산했지만, 지금 것보다 좋은 매물이 없었습니다.")
+            if not options:
+                self.say(g, "info", "점수가 오르는 후보를 찾지 못했습니다. 지금 장비와 젬이 이미 좋습니다.")
+            tail = "빌드는 바꾸지 않았습니다. 마음에 드는 것은 PoB에서 직접 바꿔 보세요.\n점수는 PoB 계산(피해 x 생존력)입니다. 가격은 싼 매물 다섯 개의 가운데 값(희귀 아이템은 그 매물의 값)이고, 부른 값이라 실제 거래가와 다를 수 있습니다."
             if r.get("note"):
                 tail += "\n" + r["note"]
             if r.get("error"):

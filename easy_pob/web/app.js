@@ -489,7 +489,7 @@ async function openAi() {
   head.append(el("b", null, "자체 AI · 패시브 트리 다듬기"), el("span", "grow"), close);
   const body = el("div", "mbody");
   if (!info.search) { body.append(el("p", null, "이 폴더에 자체 AI(자체AI/탐색)가 없습니다.")); box.append(head, body); close.onclick = closeModal; $("modal").classList.remove("hidden"); return; }
-  body.append(el("p", null, "덜 중요한 노드를 빼고, 그 포인트를 PoB 점수가 가장 많이 오르는 곳에 다시 찍어 봅니다. 점수가 오를 때만 바꿉니다. 장비·젬·포인트 수는 그대로입니다."),
+  body.append(el("p", null, "덜 중요한 노드를 빼고, 그 포인트를 PoB 점수가 가장 많이 오르는 곳에 다시 찍어 봅니다. 그다음 찍혀 있는 마스터리의 효과도 더 좋은 것이 있으면 바꿉니다. 점수가 오를 때만 바꿉니다. 장비·젬·포인트 수는 그대로입니다."),
     el("p", "dim", info.model ? "상위 유저 빌드로 학습한 모델이 같이 조언합니다." : "학습한 모델이 이 PC에 없어, PoB 계산만으로 찾습니다."));
   const row = el("div", "row");
   const goal = el("select");
@@ -515,7 +515,8 @@ async function openAi() {
         if (!r.improved) { line.textContent = `${n}번째: 더 나은 바꿈을 찾지 못해 멈췄습니다.`; break; }
         changed++;
         line.className = "";
-        line.textContent = `${n}번째: ${r.removed.join(", ") || "일반 노드"} (${r.points}포인트) 빼고 → ${r.added.join(", ")}`;
+        line.textContent = r.mastery ? `${n}번째: 마스터리 ${r.mastery} · ${r.removed.join(", ")} → ${r.added.join(", ")}`
+          : `${n}번째: ${r.removed.join(", ") || "일반 노드"} (${r.points}포인트) 빼고 → ${r.added.join(", ")}`;
         line.append(el("span", "up", `  점수 +${(r.pobPct ?? r.gainPct).toFixed(1)}%`));
       }
       const pct = (a, b) => a > 0 ? `${((b / a - 1) * 100 >= 0 ? "+" : "")}${((b / a - 1) * 100).toFixed(1)}%` : "-";
@@ -534,7 +535,7 @@ async function openSuggest() {
   head.append(el("b", null, "자체 AI · 장비·젬 추천"), el("span", "grow"), close);
   const body = el("div", "mbody");
   body.append(el("p", null, "이 스킬을 쓰는 상위 유저들이 많이 쓰는 고유 아이템과 보조 젬을 하나씩 넣어 보고, PoB 점수가 오르는 것만 추립니다. 가격은 저장해 둔 값이 아니라 지금 한국 거래소에 물어본 값입니다."),
-    el("p", "dim", "가격을 묻는 데 후보 하나에 약 5초, 전부 1분쯤 걸립니다. 바꾸기를 눌러야 빌드가 바뀝니다."));
+    el("p", "dim", "고유 아이템은 어느 수치 이상을 사야 하는지, 희귀 아이템은 어떤 옵션 조건으로 찾았는지도 알려 줍니다. 거래소가 허용하는 속도에 맞춰 묻기 때문에 2~4분 걸립니다. 바꾸기를 눌러야 빌드가 바뀝니다."));
   const row = el("div", "row");
   const goal = el("select");
   goal.append(new Option("피해와 생존을 고르게", "balance"), new Option("피해 위주", "dps"), new Option("생존 위주", "tank"));
@@ -551,17 +552,43 @@ async function openSuggest() {
   let rate = null;   // chaos per divine, known after the first answer
   go.onclick = async () => {
     go.disabled = true;
-    log.replaceChildren(el("div", "dim", "후보를 계산하고 거래소에 가격을 묻는 중입니다… (1분쯤 걸립니다)"));
+    log.replaceChildren(el("div", "dim", "후보를 계산하고 거래소에 가격을 묻는 중입니다… (2~4분 걸립니다)"));
     try {
       const r = await call("suggest", [goal.value, money.value === "" ? null : Number(money.value), unit.value], false);
       rate = r.rate || rate;
       log.replaceChildren();
       const ko = n => (r.names && r.names[n]) || n;
-      if (!r.options.length) log.append(el("div", null, "점수가 오르는 후보를 찾지 못했습니다. 상위 유저들이 쓰는 것 중에서는 지금 장비와 젬이 이미 좋습니다."));
+      if (!r.options.length) log.append(el("div", null, "점수가 오르는 후보를 찾지 못했습니다. 지금 장비와 젬이 이미 좋습니다."));
+      const applied = async (list, button, label) => {
+        try {
+          await call("suggest_apply", list);
+          await loadTree();
+          toast(label, true);
+          button.textContent = "되돌리기";
+          button.onclick = async () => { await call("suggest_undo", []); await loadTree(); toast("되돌렸습니다", true); button.disabled = true; };
+          for (const x of log.querySelectorAll("button")) if (x !== button) x.disabled = true;   // the other numbers no longer hold
+          log.append(el("div", "aisum", "빌드가 바뀌어 나머지 후보의 점수는 더 이상 맞지 않습니다. 추천 받기를 다시 눌러 주세요."));
+        } catch (e) { toast(e.message); }
+      };
+      const title = o => o.kind === "gem" ? `보조 젬: ${ko(o.was)} → ${ko(o.name)}`
+        : `${ko(o.slot)}${o.kind === "rare" ? " (희귀)" : ""}: ${o.was ? ko(o.was) : "(빈 칸)"} → ${ko(o.name)}`;
+      // a set to buy together comes first: it is what most people want to know
+      if (r.bundle) {
+        const b = r.bundle, steps = b.steps.map(st => r.options[st.index]);
+        const line = el("div", "sug bundle");
+        line.append(el("b", null, r.budget != null ? "예산 안에서 같이 사면 좋은 묶음" : "같이 사면 좋은 묶음"),
+          el("span", "up", `  점수 ${pct(b.pobPct)}`), el("span", "dim", `  (피해 ${pct(b.dpsPct)}, 생존 ${pct(b.ehpPct)}) · 합계 약 ${cost(b.cost, rate)}`));
+        b.steps.forEach((st, i) => line.append(el("div", "dim", `${i + 1}. ${title(steps[i])} · 여기까지 ${pct(st.totalPct)}`)));
+        const all = el("button", "primary", "묶음 전부 바꾸기");
+        all.onclick = () => applied(steps, all, "묶음을 적용했습니다");
+        const last = el("div", "dim", "하나를 바꾼 상태에서 다음 것을 다시 계산해 고른 순서입니다. ");
+        last.append(all);
+        line.append(last);
+        log.append(line);
+      }
       for (const o of r.options) {
         const line = el("div", "sug" + (o.affordable === false ? " over" : ""));
-        const what = o.kind === "gem" ? `보조 젬: ${ko(o.was)} → ${ko(o.name)}` : `${ko(o.slot)}: ${o.was ? ko(o.was) : "(빈 칸)"} → ${ko(o.name)}`;
-        line.append(el("b", null, what), el("span", "up", `  점수 ${pct(o.pobPct)}`), el("span", "dim", `  (피해 ${pct(o.dpsPct)}, 생존 ${pct(o.ehpPct)})`));
+        line.append(el("b", null, title(o)), el("span", "up", `  점수 ${pct(o.pobPct)}`), el("span", "dim", `  (피해 ${pct(o.dpsPct)}, 생존 ${pct(o.ehpPct)})`));
         const p = o.price || {};
         const second = el("div", "dim");
         let text = p.chaos != null ? `지금 가격 약 ${cost(p.chaos, rate)} · 매물 ${p.listed}개` : `가격 모름 (${p.error || "묻지 못함"})`;
@@ -571,22 +598,31 @@ async function openSuggest() {
         if (o.kind === "gem") text += ` · 레벨 ${o.level} 이상 기준`;
         second.textContent = text;
         const use = el("button", null, "바꾸기");
-        use.onclick = async () => {
-          try {
-            await call("suggest_apply", [o]);
-            await loadTree();
-            toast(`${ko(o.name)}(으)로 바꿨습니다`, true);
-            use.textContent = "되돌리기";
-            use.onclick = async () => { await call("suggest_undo", []); await loadTree(); toast("되돌렸습니다", true); use.disabled = true; };
-            for (const b of log.querySelectorAll("button")) if (b !== use) b.disabled = true;   // the other numbers no longer hold
-            log.append(el("div", "aisum", "빌드가 바뀌어 나머지 후보의 점수는 더 이상 맞지 않습니다. 추천 받기를 다시 눌러 주세요."));
-          } catch (e) { toast(e.message); }
-        };
+        use.onclick = () => applied([o], use, `${ko(o.name)}(으)로 바꿨습니다`);
         second.append(" ", use);
+        if (p.url) { const a = el("a", null, "거래소에서 보기"); a.href = p.url; a.target = "_blank"; a.rel = "noopener"; second.append(" ", a); }
         line.append(second);
+        // which numbers to look at when buying
+        if (o.kind === "item" && o.lowPct != null && o.highPct - o.lowPct >= 0.2) {
+          const rolls = (o.rolls || []).filter(x => x.spread >= 1);
+          let advice = `수치에 따라 점수 ${pct(o.lowPct)} ~ ${pct(o.highPct)} (위 점수는 중간 수치 기준).`;
+          if (rolls.length) advice += " 살 때 볼 옵션: " + rolls.map(x => `${ko(x.want)} ${x.higherIsBetter ? "이상" : "이하"} (최고 ${ko(x.best)})`).join(", ") + ".";
+          else advice += " 어느 수치를 사도 차이가 작습니다.";
+          if ((p.rolls || []).length) advice += " 가격은 이 수치 이상인 매물 기준입니다.";
+          line.append(el("div", "dim", advice));
+        }
+        if (o.kind === "rare") {
+          line.append(el("div", "dim", "이 매물의 옵션: " + o.mods.join(" · ")),
+            el("div", "dim", "이렇게 찾았습니다: " + o.need.map(n => `${n.label} ${n.min} 이상`).join(", ") + (r.budget != null ? `, 가격 ${Math.round(r.budget)} 카오스 이하` : "") + ". 이 매물이 팔렸으면 같은 조건의 다른 매물을 보세요."));
+        }
         log.append(line);
       }
-      const notes = ["점수는 PoB 계산(피해 × 생존력)이고, 고유 아이템의 수치는 중간값으로 계산합니다. 가격은 싼 매물 다섯 개의 가운데 값이며, 부른 값이라 실제 거래가와 다를 수 있습니다."];
+      for (const n of r.rareNotes || []) {
+        const line = el("div", "dim");
+        line.textContent = `${ko(n.slot)} (희귀): ${n.need.map(x => `${x.label} ${x.min} 이상`).join(", ")} 조건으로 ${n.listed}개를 찾아 ${n.tried.length}개를 계산했지만, 지금 것보다 좋은 매물이 없었습니다.`;
+        log.append(line);
+      }
+      const notes = ["점수는 PoB 계산(피해 × 생존력)입니다. 가격은 싼 매물 다섯 개의 가운데 값(희귀 아이템은 그 매물의 값)이며, 부른 값이라 실제 거래가와 다를 수 있습니다."];
       if (r.note) notes.push(r.note);
       if (!r.peers) notes.push("이 스킬을 쓰는 상위 유저 자료가 적어, 같은 전직과 전체 유저가 많이 쓰는 고유 아이템으로 찾았습니다.");
       log.append(el("div", "aisum", notes.join(" ")));

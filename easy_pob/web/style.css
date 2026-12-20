@@ -124,6 +124,8 @@ main { flex: 1; display: grid; grid-template-columns: 270px minmax(430px, 520px)
 .ailog div { padding: 2px 0; }
 .sug { border-bottom: 1px solid var(--line); padding: 6px 0 !important; }
 .sug.over { opacity: .55; }
+.sug.bundle { border: 1px solid var(--gold); border-radius: 6px; padding: 8px 10px !important; margin-bottom: 6px; }
+.sug a { margin-left: 8px; color: var(--gold); }
 .sug button { margin-left: 8px; padding: 1px 10px; }
 .aisum { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 6px !important; color: var(--gold); }
 .gemRow .gname.ln { flex: 0 1 46%; }

@@ -234,6 +234,15 @@ def api(fn: str, args: list) -> object:
         r = e.call("easy_ai_round", w[0], w[1])
         if isinstance(r, dict) and r.get("error"):
             raise RuntimeError(r["error"])
+        if not r.get("improved") and (OWN_AI / "추천" / "recommend.py").exists():
+            # the tree is done: see whether an allocated mastery has a better effect (costs no points)
+            sys.path.insert(0, str(OWN_AI / "추천"))
+            import recommend
+            m = recommend.mastery_round(e, w)
+            if m.get("improved"):
+                names = e.call("easy_names", [m["mastery"], m["was"], m["now"]])
+                r = {"improved": True, "mastery": names.get(m["mastery"], m["mastery"]), "removed": [names.get(m["was"], m["was"])],
+                     "added": [names.get(m["now"], m["now"])], "points": 0, "pobPct": m["pobPct"], "dps": m["dps"], "ehp": m["ehp"]}
         r["model"] = a is not None
         return r
     if fn == "suggest":   # other unique items and support gems, with the price asked now (자체AI/추천)
@@ -246,16 +255,20 @@ def api(fn: str, args: list) -> object:
         if r.get("error") and not r.get("options"):
             raise RuntimeError("점수를 낼 수 없습니다. 주 스킬과 장비가 있는지 확인하세요." if r["error"] == "nothing to score" else r["error"])
         names = {x for o in r.get("options", []) for x in (o["name"], o.get("was"), o.get("slot")) if x}
+        names |= {x for o in r.get("options", []) for roll in o.get("rolls") or [] for x in (roll["want"], roll["best"])}
+        names |= {n["slot"] for n in r.get("rareNotes") or []}
         r["names"] = e.call("easy_names", sorted(names))
         return r
-    if fn == "suggest_apply":   # args: the option as suggest gave it
-        o = args[0]
+    if fn == "suggest_apply":   # args: the options as suggest gave them (one, or the steps of a set)
         STATE["before_suggestion"] = (e.export_xml(), e.run("return build.buildName"))
-        e._set_global("__easy_a", o.get("slot") or o.get("was") or "")
-        e._set_global("__easy_b", o["name"])
-        r = json.loads(e.run(f"return search.apply_{'gem' if o.get('kind') == 'gem' else 'item'}(__easy_a, __easy_b)"))
-        if r.get("error"):
-            raise RuntimeError("바꾸지 못했습니다.")
+        r = None
+        for o in args:
+            e._set_global("__easy_a", o.get("slot") or o.get("was") or "")
+            e._set_global("__easy_b", o.get("text") or o["name"])
+            how = "gem" if o.get("kind") == "gem" else "text" if o.get("text") else "item"
+            r = json.loads(e.run(f"return search.apply_{how}(__easy_a, __easy_b)"))
+            if r.get("error"):
+                raise RuntimeError("바꾸지 못했습니다.")
         return r
     if fn == "suggest_undo":
         if not STATE.get("before_suggestion"):

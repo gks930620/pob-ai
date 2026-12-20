@@ -655,6 +655,22 @@ function search.gear_options(dpsWeight, ehpWeight, likedJson, top)
 	return dkjson.encode({ options = out, dps = dpsOf(base), ehp = ehpOf(base) }, { empty_table_as_array = true })
 end
 
+-- Wear an item given as text (a rare from the trade site) for good.
+function search.apply_text(slotName, text)
+	local slot = build.itemsTab.slots[slotName]
+	local ok, item = pcall(function() return new("Item"):Item(text) end)
+	if not slot or not ok or not item or not item.base or not build.itemsTab:IsItemValidForSlot(item, slotName) then
+		return dkjson.encode({ error = "item not usable" })
+	end
+	build.itemsTab:AddItem(item, true)
+	slot:SetSelItemId(item.id)
+	build.itemsTab:PopulateSlots()
+	build.itemsTab:AddUndoState()
+	recalc()
+	local o = build.calcsTab.mainOutput
+	return dkjson.encode({ ok = true, dps = dpsOf(o), ehp = ehpOf(o) })
+end
+
 function search.apply_item(slotName, title)
 	waitForItems()
 	local slot = build.itemsTab.slots[slotName]
@@ -754,5 +770,312 @@ function search.apply_gem(was, name)
 		end
 	end
 	return dkjson.encode({ error = "the gem to replace is not in the main skill" })
+end
+
+-- ---------------------------------------------------------------------------
+-- Trying an item for real. The quick calculation above (repItem) leaves out what an item only does
+-- once it is worn, such as the skill it grants (Lost Unity's Herald: quick -5.8% damage, worn -3.3%).
+-- So the few suggestions that are shown are put on, calculated and taken off again.
+-- ---------------------------------------------------------------------------
+local function putOn(slotName, item)
+	local tab = build.itemsTab
+	local slot = tab.slots[slotName]
+	local old = slot.selItemId
+	tab:AddItem(item, true)
+	slot:SetSelItemId(item.id)
+	tab:PopulateSlots()
+	return function()   -- take it off again
+		slot:SetSelItemId(old)
+		tab:DeleteItem(item, true)
+		tab:PopulateSlots()
+	end
+end
+
+local function uniqueFor(slotName, title)
+	for _, item in pairs(main.uniqueDB.list) do
+		if uniqueTitle(item) == title and build.itemsTab:IsItemValidForSlot(item, slotName) then return item end
+	end
+end
+
+local function numbers(o, base)
+	return { pobPct = (score(o) / score(base) - 1) * 100, dps = dpsOf(o), ehp = ehpOf(o),
+		dpsPct = (dpsOf(o) / math.max(dpsOf(base), 1) - 1) * 100, ehpPct = (ehpOf(o) / math.max(ehpOf(base), 1) - 1) * 100 }
+end
+
+local function copyInto(t, from) for k, v in pairs(from) do t[k] = v end return t end
+
+-- An item given as text (a rare found on the trade site, rebuilt in PoB's format): worn, calculated, taken off.
+function search.try_text(dpsWeight, ehpWeight, slotName, text)
+	W.dps, W.ehp = dpsWeight or 1, ehpWeight or 1
+	local ok, item = pcall(function() return new("Item"):Item(text) end)
+	if not ok or not item or not item.base then return dkjson.encode({ error = "could not read the item" }) end
+	if not build.itemsTab:IsItemValidForSlot(item, slotName) then return dkjson.encode({ error = "does not fit the slot" }) end
+	recalc()
+	local base = build.calcsTab.mainOutput
+	local s0, p0 = score(base), problems(base)
+	local b = { dps = dpsOf(base), ehp = ehpOf(base) }
+	local off = putOn(slotName, item)
+	recalc()
+	local o = build.calcsTab.mainOutput
+	local r = { pobPct = (score(o) / s0 - 1) * 100, dps = dpsOf(o), ehp = ehpOf(o), problems = problems(o) > p0,
+		dpsPct = (dpsOf(o) / math.max(b.dps, 1) - 1) * 100, ehpPct = (ehpOf(o) / math.max(b.ehp, 1) - 1) * 100 }
+	off()
+	recalc()
+	return dkjson.encode(r)
+end
+
+-- For the unique items that will be shown: the real numbers when worn, and what its rolls do.
+-- A unique's modifiers come in ranges ("+(10-20)% to all Elemental Resistances"); for each range the
+-- score is calculated at the lowest and the highest roll, so the player can be told which one to look at.
+function search.unique_details(dpsWeight, ehpWeight, slotName, title)
+	W.dps, W.ehp = dpsWeight or 1, ehpWeight or 1
+	waitForItems()
+	local db = uniqueFor(slotName, title)
+	if not db then return dkjson.encode({ error = "item not found" }) end
+	recalc()
+	local base = build.calcsTab.mainOutput
+	local s0, p0 = score(base), problems(base)
+	local b = { dps = dpsOf(base), ehp = ehpOf(base) }
+	local function worn(item)
+		local off = putOn(slotName, item)
+		recalc()
+		local o = build.calcsTab.mainOutput
+		local r = { s = score(o), dps = dpsOf(o), ehp = ehpOf(o), bad = problems(o) > p0 }
+		off()
+		return r
+	end
+	local function make(rangeFor)
+		local item = new("Item"):Item(db.raw)
+		for _, list in ipairs({ item.explicitModLines, item.implicitModLines }) do
+			for _, l in ipairs(list) do
+				if l.range then l.range = rangeFor(l) end
+			end
+		end
+		item:BuildAndParseRaw()
+		return item
+	end
+	local mid = worn(make(function() return 0.5 end))
+	local low = worn(make(function() return 0 end))
+	local high = worn(make(function() return 1 end))
+	local out = { pobPct = (mid.s / s0 - 1) * 100, dps = mid.dps, ehp = mid.ehp, problems = mid.bad,
+		dpsPct = (mid.dps / math.max(b.dps, 1) - 1) * 100, ehpPct = (mid.ehp / math.max(b.ehp, 1) - 1) * 100,
+		lowPct = (low.s / s0 - 1) * 100, highPct = (high.s / s0 - 1) * 100, rolls = {} }
+	-- which single range matters: that one at its lowest and highest, the others in the middle
+	local probe = new("Item"):Item(db.raw)
+	for _, l in ipairs(probe.explicitModLines) do
+		local variantOk = not l.variantList or not probe.variant or l.variantList[probe.variant]
+		if l.range and variantOk and l.line:find("%(%-?[%d%.]+%-%-?[%d%.]+%)") then
+			local key = l.line
+			local lo = worn(make(function(x) return x.line == key and 0 or 0.5 end))
+			local hi = worn(make(function(x) return x.line == key and 1 or 0.5 end))
+			local spread = math.abs(hi.s - lo.s) / s0 * 100
+			if spread >= 0.3 then
+				local _, ranges = l.line:gsub("%(%-?[%d%.]+%-%-?[%d%.]+%)", "")
+				out.rolls[#out.rolls + 1] = { line = l.line, ranges = ranges, spread = spread,
+					lowPct = (lo.s / s0 - 1) * 100, highPct = (hi.s / s0 - 1) * 100,
+					-- the roll in the middle, as the game would write it, and the pattern the trade site searches by
+					want = itemLib.applyRange(l.line, lo.s <= hi.s and 0.5 or 0, l.valueScalar or 1),
+					best = itemLib.applyRange(l.line, lo.s <= hi.s and 1 or 0, l.valueScalar or 1),
+					higherIsBetter = lo.s <= hi.s,
+					stat = (l.line:gsub("%(%-?[%d%.]+%-%-?[%d%.]+%)", "#"):gsub("%d+%.?%d*", "#")) }
+			end
+		end
+	end
+	table.sort(out.rolls, function(a, c) return a.spread > c.spread end)
+	recalc()
+	return dkjson.encode(out)
+end
+
+-- ---------------------------------------------------------------------------
+-- Several purchases together. What two changes do together is not the sum of what each does alone
+-- (the second resistance ring is worth less than the first), so the set is built one step at a time:
+-- put on the best one that still fits the money, calculate everything again with it on, repeat.
+-- options: the priced suggestions ({kind, slot, name, was, text, chaos}). Everything is undone at the end.
+-- ---------------------------------------------------------------------------
+local function applyOption(o)
+	if o.kind == "gem" then
+		local group = build.skillsTab.socketGroupList[build.mainSocketGroup]
+		local found
+		for _, g in pairs(build.data.gems) do if g.name == o.name then found = g break end end
+		if not group or not found then return nil end
+		local saved = group.gemList
+		for i, old in ipairs(saved) do
+			if old.nameSpec == o.was then
+				local list = {}
+				for j, x in ipairs(saved) do list[j] = x end
+				list[i] = newGem(found, nil, old.quality)
+				group.gemList = list
+				build.skillsTab:ProcessSocketGroup(group)
+				return function()
+					group.gemList = saved
+					build.skillsTab:ProcessSocketGroup(group)
+				end
+			end
+		end
+		return nil
+	end
+	local item
+	if o.text then
+		local ok, made = pcall(function() return new("Item"):Item(o.text) end)
+		item = ok and made and made.base and made or nil
+	else
+		local db = uniqueFor(o.slot, o.name)
+		item = db and new("Item"):Item(db.raw) or nil
+	end
+	if not item or not build.itemsTab:IsItemValidForSlot(item, o.slot) then return nil end
+	return putOn(o.slot, item)
+end
+
+function search.bundle(dpsWeight, ehpWeight, optionsJson, budget)
+	W.dps, W.ehp = dpsWeight or 1, ehpWeight or 1
+	local options = dkjson.decode(optionsJson)
+	waitForItems()
+	recalc()
+	local base = build.calcsTab.mainOutput
+	local sBase, pBase = score(base), problems(base)
+	if sBase <= 0 then return dkjson.encode({ error = "nothing to score" }) end
+	local baseDps, baseEhp = dpsOf(base), ehpOf(base)
+	local function place(o) return o.kind == "gem" and ("gem:" .. tostring(o.was)) or o.slot end
+	local function run(byValue)
+		local left, undo, taken, steps, cost = budget, {}, {}, {}, 0
+		local sNow, last = sBase, base
+		while #steps < 6 do
+			local best, bestMetric, bestS
+			for i, o in ipairs(options) do
+				if o.chaos and not taken[place(o)] and (not left or o.chaos <= left) then
+					local off = applyOption(o)
+					if off then
+						recalc()
+						local out = build.calcsTab.mainOutput
+						local sNew, bad = score(out), problems(out) > pBase
+						off()
+						local gain = sNew / sNow - 1
+						local metric = byValue and gain / math.max(o.chaos, 1) or gain
+						if not bad and gain > 0.005 and (not bestMetric or metric > bestMetric) then
+							best, bestMetric, bestS = i, metric, sNew
+						end
+					end
+				end
+			end
+			if not best then break end
+			local o = options[best]
+			undo[#undo + 1] = applyOption(o)
+			recalc()
+			last = build.calcsTab.mainOutput
+			taken[place(o)] = true
+			cost = cost + o.chaos
+			if left then left = left - o.chaos end
+			steps[#steps + 1] = { index = best - 1, stepPct = (bestS / sNow - 1) * 100, totalPct = (bestS / sBase - 1) * 100 }
+			sNow = bestS
+		end
+		local r = { steps = steps, cost = cost, pobPct = (sNow / sBase - 1) * 100, dps = dpsOf(last), ehp = ehpOf(last),
+			dpsPct = (dpsOf(last) / math.max(baseDps, 1) - 1) * 100, ehpPct = (ehpOf(last) / math.max(baseEhp, 1) - 1) * 100 }
+		for i = #undo, 1, -1 do undo[i]() end
+		recalc()
+		return r
+	end
+	local a = run(false)
+	if budget then   -- with a limit, also try "most gain per chaos first" and keep the better set
+		local b = run(true)
+		if b.pobPct > a.pobPct + 0.01 then a = b end
+	end
+	return dkjson.encode(a, { empty_table_as_array = true })
+end
+
+-- ---------------------------------------------------------------------------
+-- Masteries: each allocated mastery has several effects to choose from; changing one costs no point.
+-- Try the others and keep one when the score rises. likedJson: { [first line of the effect] = share of
+-- top players who chose it }; as with notables, what players value counts as a bonus, and an effect
+-- hardly anybody picks is not tried at all.
+-- ---------------------------------------------------------------------------
+function search.mastery_round(dpsWeight, ehpWeight, likedJson)
+	W.dps, W.ehp = dpsWeight or 1, ehpWeight or 1
+	local liked = likedJson and dkjson.decode(likedJson) or nil
+	local spec = build.spec
+	recalc()
+	local before = build.calcsTab.mainOutput
+	local s0, p0 = score(before), problems(before)
+	if s0 <= 0 then return dkjson.encode({ error = "nothing to score" }) end
+	local used = {}
+	for _, eid in pairs(spec.masterySelections) do used[eid] = true end
+	local function set(node, effect)
+		node.sd = effect.sd
+		node.allMasteryOptions = false
+		spec.tree:ProcessStats(node)
+		spec.masterySelections[node.id] = effect.id
+	end
+	local function share(effect) return liked and (liked[effect.sd[1]] or 0) or 0 end
+	local best
+	for _, node in pairs(spec.allocNodes) do
+		-- a mastery turned into a tattoo or runegraft (hashOverrides) is another node now: leave it alone
+		local nowId = node.type == "Mastery" and not (spec.hashOverrides and spec.hashOverrides[node.id])
+			and not node.isTattoo and spec.masterySelections[node.id]
+		local now = nowId and spec.tree.masteryEffects[nowId]
+		if now and node.masteryEffects then
+			for _, fx in ipairs(node.masteryEffects) do
+				local effect = spec.tree.masteryEffects[fx.effect]
+				if effect and effect.id ~= nowId and not used[effect.id] and (not liked or share(effect) >= 0.02) then
+					set(node, effect)
+					recalc()
+					local o = build.calcsTab.mainOutput
+					search.calcs = (search.calcs or 0) + 1
+					local s1 = score(o)
+					local felt = s1 * math.exp((search.beta or 0.3) * (share(effect) - share(now)))
+					if s1 > s0 * 1.002 and felt > s0 * 1.002 and problems(o) <= p0 and (not best or felt > best.felt) then
+						best = { felt = felt, node = node, effect = effect, was = now, s = s1, dps = dpsOf(o), ehp = ehpOf(o) }
+					end
+					set(node, now)
+				end
+			end
+		end
+	end
+	if not best then
+		recalc()
+		return dkjson.encode({ improved = false })
+	end
+	set(best.node, best.effect)
+	local kept = {}
+	for _, id in ipairs(spec.allocExtendedNodes or {}) do
+		if spec.allocNodes[id] then kept[#kept + 1] = id end
+	end
+	spec.allocExtendedNodes = kept
+	spec:AddUndoState()
+	recalc()
+	return dkjson.encode({ improved = true, mastery = best.node.dn, was = best.was.sd[1], now = best.effect.sd[1],
+		pobPct = (best.s / s0 - 1) * 100, dps = best.dps, ehp = best.ehp })
+end
+
+-- ---------------------------------------------------------------------------
+-- Rare items: what to search the trade site for. For one slot, with that slot empty, how much the
+-- score rises per point of each common modifier. The trade site can sort listings by such a weighted
+-- sum, so "the best rare for this build under this price" becomes one search.
+-- tests: { { line = "+50 to maximum Life", amount = 50 }, ... }
+-- ---------------------------------------------------------------------------
+function search.rare_weights(dpsWeight, ehpWeight, slotName, testsJson)
+	W.dps, W.ehp = dpsWeight or 1, ehpWeight or 1
+	local tests = dkjson.decode(testsJson)
+	local slot = build.itemsTab.slots[slotName]
+	local cur = slot and build.itemsTab.items[slot.selItemId]
+	if not slot then return dkjson.encode({ error = "unknown slot" }) end
+	if not cur or not cur.base then return dkjson.encode({ error = "empty" }) end
+	-- the same base with nothing on it stands in for "any rare of this kind"
+	local function bare(extra)
+		local text = "Rarity: RARE\nNew Item\n" .. cur.baseName .. "\n" .. (extra or "")
+		return new("Item"):Item(text)
+	end
+	recalc()
+	local calc = build.calcsTab:GetMiscCalculator()
+	local empty = calc({ repSlotName = slotName, repItem = bare() }, false)
+	local sEmpty = score(empty)
+	if sEmpty <= 0 then return dkjson.encode({ error = "nothing to score" }) end
+	local out = {}
+	for i, t in ipairs(tests) do
+		local ok, o = pcall(function() return calc({ repSlotName = slotName, repItem = bare(t.line) }, false) end)
+		search.calcs = (search.calcs or 0) + 1
+		local gain = ok and o and (score(o) / sEmpty - 1) or 0
+		out[i] = gain > 0 and gain / t.amount * 100 or 0   -- % of score per point
+	end
+	return dkjson.encode({ weights = out, type = cur.type, base = cur.baseName, rarity = cur.rarity, name = cur.title or cur.name,
+		links = linksIn(slotName), subType = cur.base.subType })
 end
 

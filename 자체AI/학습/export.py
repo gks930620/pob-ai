@@ -46,9 +46,9 @@ class Asked:
 
 def usage(league: str) -> None:
     """Count what the top players use, per main skill and per ascendancy: support gems linked to the
-    main skill and unique items worn. Shares only, no characters. The suggestions (추천/recommend.py)
+    main skill, unique items worn and mastery effects chosen. Shares only, no characters. The suggestions (추천/recommend.py)
     try only what a fair share of them uses."""
-    skills, ascs, everyone, builds = {}, {}, {}, 0
+    skills, ascs, everyone, masteries, builds = {}, {}, {}, {}, 0
     for line in (HERE.parent / "data" / league / "summary.jsonl").open(encoding="utf-8"):
         r = json.loads(line)
         info = r.get("info") or {}
@@ -64,9 +64,15 @@ def usage(league: str) -> None:
             if any(x["name"] == skill or skill.startswith(x["name"]) for x in g["gems"] if not x.get("support")):
                 supports = {x["name"] for x in g["gems"] if x.get("support")}
                 break
+        chosen = {m["effect"] for m in (r.get("tree") or {}).get("masteries") or [] if m.get("effect")}
+        for name in chosen:
+            masteries[name] = masteries.get(name, 0) + 1
         for table, key in ((skills, skill), (ascs, info.get("ascendancy") or "?")):
-            t = table.setdefault(key, {"n": 0, "supports": {}, "uniques": {}})
+            t = table.setdefault(key, {"n": 0, "supports": {}, "uniques": {}, "masteries": {}})
             t["n"] += 1
+            if table is ascs:
+                for name in chosen:
+                    t["masteries"][name] = t["masteries"].get(name, 0) + 1
             for name in uniques:
                 t["uniques"][name] = t["uniques"].get(name, 0) + 1
             if table is skills:
@@ -78,8 +84,12 @@ def usage(league: str) -> None:
         return {"n": t["n"], **{k: {name: short(c / t["n"]) for name, c in t[k].items() if c >= 2}
                                 for k in ("supports", "uniques") if k in t}}
     out = {"builds": builds, "skills": {k: shares(t) for k, t in skills.items() if t["n"] >= 3},
-           "ascs": {k: {"n": t["n"], "uniques": shares(t)["uniques"]} for k, t in ascs.items() if t["n"] >= 3},
-           "all": {"n": builds, "uniques": {name: short(c / builds) for name, c in everyone.items() if c >= 5}}}
+           "ascs": {k: {"n": t["n"], "uniques": shares(t)["uniques"],
+                        "masteries": {name: short(c / t["n"]) for name, c in t["masteries"].items() if c >= 2}}
+                    for k, t in ascs.items() if t["n"] >= 3},
+           # mastery effects are named by their first line, as bridge.tree() writes them
+           "all": {"n": builds, "uniques": {name: short(c / builds) for name, c in everyone.items() if c >= 5},
+                   "masteries": {name: short(c / builds) for name, c in masteries.items() if c >= 5}}}
     target = OUT.parent / "usage.json"
     target.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print(f"{target}: {target.stat().st_size / 1e3:.0f} KB, {builds} builds, {len(out['skills'])} skills")

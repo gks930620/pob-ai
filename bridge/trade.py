@@ -23,10 +23,52 @@ AGENT = "Mozilla/5.0 (pob-bridge price check)"
 CACHE_DIR = Path(__file__).resolve().parent / "generated"
 DATA_TTL = 24 * 3600      # item / stat lists
 RESULT_TTL = 10 * 60      # search results
-MIN_GAP = 2.5             # seconds between requests; the sites allow 5 per 10s
+MIN_GAP = 2.5             # seconds between requests until the site has said what it allows
+MAX_WAIT = 75             # longer than this and the caller is told to come back later
 
 _last_request = 0.0
 _blocked_until = 0.0
+# What the site announced with its last answer, per kind of request (search, fetch, exchange):
+# {"rules": [(hits, seconds)], "state": [hits so far], "at": time of that answer, "last": time of our last request}
+_limits: dict[str, dict] = {}
+
+
+def _kind(url: str) -> str:
+    return url.split("/api/trade/")[1].split("/")[0] if "/api/trade/" in url else "other"
+
+
+def _learn(kind: str, headers) -> None:
+    """Remember the limits the site names, e.g. "X-Rate-Limit-Ip: 5:10:60,15:60:300" (5 per 10 s, 15 per 60 s)
+    and how much of each is used ("X-Rate-Limit-Ip-State: 1:10:0,5:60:0")."""
+    rules, state = [], []
+    for name in (headers.get("X-Rate-Limit-Rules") or "").split(","):
+        name = name.strip()
+        if not name:
+            continue
+        r = [x.split(":") for x in (headers.get(f"X-Rate-Limit-{name}") or "").split(",") if x.count(":") == 2]
+        u = [x.split(":") for x in (headers.get(f"X-Rate-Limit-{name}-State") or "").split(",") if x.count(":") == 2]
+        for i, rule in enumerate(r):
+            rules.append((int(rule[0]), int(rule[1])))
+            state.append(int(u[i][0]) if i < len(u) else 0)
+    if rules:
+        _limits[kind] = {"rules": rules, "state": state, "at": time.time(), "last": time.time()}
+
+
+def _pause(kind: str) -> float:
+    """Seconds to wait before the next request of this kind so that no announced limit is reached.
+    We stay at 80% of every limit: when a window is that full we wait until it has passed."""
+    now = time.time()
+    known = _limits.get(kind)
+    if not known:
+        return max(0.0, _last_request + MIN_GAP - now)
+    wait = 0.0
+    for (hits, seconds), used in zip(known["rules"], known["state"]):
+        if hits <= 0:
+            continue
+        wait = max(wait, known["last"] + 1.25 * seconds / hits / 4 - now)   # never in a burst
+        if used + 1 > 0.8 * hits:
+            wait = max(wait, known["at"] + seconds - now)
+    return max(0.0, wait)
 _memory: dict[str, tuple[float, object]] = {}
 NUM = re.compile(r"[+-]?\d+(?:\.\d+)?")
 
@@ -40,18 +82,25 @@ def _request(url: str, body: dict | None = None) -> object:
     now = time.time()
     if now < _blocked_until:
         raise TradeError(f"The trade site asked us to wait; try again in {int(_blocked_until - now) + 1}s.")
-    wait = _last_request + MIN_GAP - now
+    kind = _kind(url)
+    wait = _pause(kind)
+    if wait > MAX_WAIT:
+        raise TradeError(f"The trade site allows no more questions for now; wait about {int(wait) + 1}s.")
     if wait > 0:
         time.sleep(wait)
     _last_request = time.time()
+    if kind in _limits:
+        _limits[kind]["last"] = _last_request
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {"User-Agent": AGENT, "Accept": "application/json"}
     if data:
         headers["Content-Type"] = "application/json"
     try:
         with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers), timeout=30) as r:
+            _learn(kind, r.headers)
             return json.loads(r.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as ex:
+        _learn(kind, ex.headers)
         if ex.code == 429:
             _blocked_until = time.time() + int(ex.headers.get("Retry-After") or 60)
             raise TradeError("The trade site is rate limiting us; wait a minute before the next price check.") from None
@@ -122,6 +171,71 @@ def _local_names(realm: str) -> dict[str, dict]:
         names.setdefault(_plain(k), names[k])
     _memory[key] = (time.time(), names)
     return names
+
+
+def english_type(realm: str, local: str) -> str | None:
+    """The English base type for a base type as the realm's site spells it ("거인 건틀릿" -> "Titan Gauntlets")."""
+    realm = _realm(realm)
+    if realm == "global":
+        return local
+    key = f"types_{realm}"
+    hit = _memory.get(key)
+    if not hit:
+        from gen_korean import align
+        back: dict[str, str] = {}
+        there = {g["id"]: g["entries"] for g in _data(realm, "items")}
+        for g in _data("global", "items"):
+            for a, b in align(g["entries"], there.get(g["id"], [])):
+                if not a.get("name"):
+                    back.setdefault(b["type"], a["type"])
+        hit = (time.time(), back)
+        _memory[key] = hit
+    return hit[1].get(local)
+
+
+def stat_text(stat_id: str) -> str | None:
+    """The English wording of a trade filter id ("explicit.stat_3299347043" -> "+# to maximum Life")."""
+    hit = _memory.get("stat_texts")
+    if not hit:
+        hit = (time.time(), {e["id"]: e["text"] for g in _data("global", "stats") for e in g["entries"]})
+        _memory["stat_texts"] = hit
+    return hit[1].get(stat_id)
+
+
+def english_line(mod: dict) -> str | None:
+    """A modifier of a listing in English, whatever language the site answered in: the wording comes from
+    the filter id, the numbers from the line itself ("생명력 최대치 +149" -> "+149 to maximum Life")."""
+    text = stat_text((mod.get("hash") or "").removeprefix("stat."))
+    if not text or "\n" in text:
+        return None
+    text = text.replace(" (Local)", "")
+    values = [v.lstrip("+") for v in NUM.findall(mod.get("description") or "")]
+    if text.count("#") != len(values):
+        return None
+    for v in values:
+        if v.startswith("-"):   # "+#" with a negative value is written "-5"
+            text = text.replace("+#", v, 1) if "+#" in text and text.index("+#") <= text.index("#") else text.replace("#", v, 1)
+        else:
+            text = text.replace("#", v, 1)
+    return text
+
+
+def search(query: dict, sort: dict, realm: str | None = None, league: str | None = None, limit: int = 5) -> dict:
+    """A search the caller wrote itself. Returns {"total", "url", "rows": [{"price", "currency", "item"}]} with the
+    items as the site sends them. Without logging in the site refuses weighted sums ("query too complex"),
+    but takes a few least values together with a highest price."""
+    realm = _realm(realm)
+    league = league or current_league(realm)
+    site, path = REALMS[realm], urllib.parse.quote(league)
+    found = _request(f"{site}/api/trade/search/{path}", {"query": query, "sort": sort})
+    ids = found.get("result", [])[:max(1, min(limit, 10))]
+    rows = []
+    if ids:
+        for row in _request(f"{site}/api/trade/fetch/{','.join(ids)}?query={found['id']}").get("result", []):
+            if row:
+                p = (row.get("listing") or {}).get("price") or {}
+                rows.append({"price": p.get("amount"), "currency": p.get("currency"), "item": row.get("item") or {}})
+    return {"total": found.get("total", 0), "url": f"{site}/trade/search/{path}/{found['id']}", "rows": rows}
 
 
 def _plain(text: str) -> str:
