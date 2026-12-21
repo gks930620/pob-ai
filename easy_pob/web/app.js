@@ -536,7 +536,7 @@ async function openSuggest() {
   head.append(el("b", null, "자체 AI · 장비·젬 추천"), el("span", "grow"), close);
   const body = el("div", "mbody");
   body.append(el("p", null, "이 스킬을 쓰는 상위 유저들이 많이 쓰는 고유 아이템과 보조 젬을 하나씩 넣어 보고, PoB 점수가 오르는 것만 추립니다. 가격은 저장해 둔 값이 아니라 지금 한국 거래소에 물어본 값입니다."),
-    el("p", "dim", "고유 아이템은 어느 수치 이상을 사야 하는지, 희귀 아이템은 어떤 옵션 조건으로 찾았는지도 알려 줍니다. 거래소가 허용하는 속도에 맞춰 묻기 때문에 전부 찾으면 5~7분 걸립니다. 찾을 것을 줄이면 더 빨리 끝납니다. 바꾸기를 눌러야 빌드가 바뀝니다."));
+    el("p", "dim", "고유 아이템은 어느 수치 이상을 사야 하는지, 희귀 아이템은 어떤 옵션 조건으로 찾았는지도 알려 줍니다. 거래소가 허용하는 속도에 맞춰 묻기 때문에 전부 찾으면 2~4분 걸립니다. 찾을 것을 줄이면 더 빨리 끝납니다. 바꾸기를 눌러야 빌드가 바뀝니다."));
   // what to look for: every part costs questions to the trade site
   const PARTS = [["unique", "고유 아이템·보조 젬"], ["gear", "희귀 방어구·장신구"], ["weapon", "희귀 무기·보조 장비"], ["jewel", "주얼"], ["cluster", "군 주얼"], ["flask", "플라스크"]];
   const partRow = el("div", "row");
@@ -564,7 +564,7 @@ async function openSuggest() {
     const parts = PARTS.map(p => p[0]).filter(id => partBox[id].checked);
     if (!parts.length) return toast("찾을 것을 하나 이상 고르세요.");
     go.disabled = true;
-    log.replaceChildren(el("div", "dim", `후보를 계산하고 거래소에 가격을 묻는 중입니다… (${parts.length >= 5 ? "5~7분" : parts.length >= 2 ? "2~4분" : "1~2분"} 걸립니다)`));
+    log.replaceChildren(el("div", "dim", `후보를 계산하고 거래소에 가격을 묻는 중입니다… (${parts.length >= 2 ? "2~4분" : "1~2분"} 걸립니다)`));
     try {
       const r = await call("suggest", [goal.value, money.value === "" ? null : Number(money.value), unit.value, parts], false);
       rate = r.rate || rate;
