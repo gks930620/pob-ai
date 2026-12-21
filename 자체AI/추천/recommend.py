@@ -106,7 +106,8 @@ ABYSS_TESTS = [T("+40 to maximum Life", 40, 30), T("+35 to maximum Energy Shield
 # "during Effect" have a filter but not one listing)
 FLASK_TESTS = [T("60% increased Critical Strike Chance during Effect", 60, 45), T("60% increased Armour during Effect", 60, 50),
                T("60% increased Evasion Rating during Effect", 60, 50), T("60% reduced Effect of Curses on you during Effect", 60, 50)]
-PARTS = ("unique", "gear", "weapon", "jewel", "flask")   # what a run can look for; "unique" is unique items and support gems
+PARTS = ("unique", "gear", "weapon", "jewel", "cluster", "flask")   # what a run can look for; "unique" is unique items and support gems
+LOOK = 10   # listings of one search that are rebuilt and calculated in PoB (the site hands out ten per request)
 _filters: dict[str, str | None] = {}
 
 
@@ -128,6 +129,34 @@ def resolve(test: tuple, realm: str) -> dict | None:
     else:
         show = f"{label} {decent:g} 이상"
     return {"line": line, "amount": amount, "stat": stat, "min": decent, "label": label or show, "show": show}
+
+
+# the other half of a flask prefix or the price of one: not something to go looking for
+FLASK_DOWNSIDES = ("#% reduced Duration", "#% less Duration", "Gains no Charges during Effect", "#% reduced Amount Recovered",
+                   "#% reduced Recovery rate", "#% increased Charges per use", "#% reduced effect")
+
+
+def flask_advice(engine, asc: str) -> dict | None:
+    """What the top players carry in their flask slots and this build does not. PoB puts no number on a life
+    flask or on immunity to bleeding, so this is a comparison with other players, not a calculation."""
+    import re
+    u = usage()
+    t = (u["ascs"].get(asc) or {}).get("flasks")
+    scope = asc
+    if not t or t["n"] < 20:
+        t, scope = u["all"].get("flasks"), None
+    if not t:
+        return None
+    own = json.loads(engine.run("return search.flasks()"))["flasks"]
+    kinds = {f["kind"] for f in own}
+    lines = {re.sub(r"\d+(?:\.\d+)?", "#", x) for f in own for x in f["lines"]}
+    mods = sorted(((v[0], v[1]) for k, v in t["mods"].items() if v[0] >= 0.25 and k not in lines and k not in FLASK_DOWNSIDES), reverse=True)
+    missing = sorted(((share, k) for k, share in t["kinds"].items() if share >= 0.3 and k not in kinds), reverse=True)
+    if not mods and not missing:
+        return None
+    return {"n": t["n"], "scope": scope, "carried": len(own),
+            "mods": [{"line": line, "share": share} for share, line in mods[:5]],
+            "kinds": [{"name": k, "share": share} for share, k in missing[:3]]}
 
 
 def rare_plan(engine, parts) -> list[dict]:
@@ -252,6 +281,12 @@ def candidates(engine, weights=(1.0, 1.0), top: int = 6, uniques: bool = True) -
     return {"skill": skill, "ascendancy": asc, "peers": known, "dps": gear.get("dps"), "ehp": gear.get("ehp"), "options": kept[:top]}
 
 
+def site_words(description: str | None) -> str:
+    """A modifier as the site prints it, without the site's link marks ("[tag|words]" -> "words")."""
+    import re
+    return re.sub(r"\[(?:[^\]|]*\|)?([^\]]*)\]", r"\1", description or "")
+
+
 def in_chaos(rows: list[dict], rate: float | None) -> list[float]:
     worth = {"chaos": 1.0, "divine": rate}
     return [r["price"] * worth[r["currency"]] for r in rows if r.get("price") and worth.get(r.get("currency"))]
@@ -368,7 +403,12 @@ def rare_for(engine, row: dict, weights, budget: float | None, rate: float | Non
     if (r.get("links") or 0) >= 6:
         filters["socket_filters"] = {"filters": {"links": {"min": 6}}}
     # with a budget: the most of what matters most that the money buys; without: the cheapest that qualifies
-    found = trade.search(query, order if budget is not None else {"price": "asc"}, realm=realm, limit=5)
+    found = trade.search(query, order if budget is not None else {"price": "asc"}, realm=realm, limit=LOOK)
+    # nothing has all of them together: ask for one condition fewer, the least valuable one first
+    while not found["total"] and len(query.get("stats", [{}])[0].get("filters") or []) > 1:
+        query["stats"][0]["filters"].pop()
+        wanted.pop()
+        found = trade.search(query, order if budget is not None else {"price": "asc"}, realm=realm, limit=LOOK)
     best, tried = None, []
     shown = {k: row[k] for k in ("slotLabel", "tag") if row.get(k)}
     for listing in found["rows"]:
@@ -386,13 +426,89 @@ def rare_for(engine, row: dict, weights, budget: float | None, rate: float | Non
             it = listing["item"]
             best = {"kind": "rare", "slot": slot, "name": " ".join(x for x in (it.get("name"), it.get("typeLine")) if x),
                     "was": r.get("name"), "text": made, **{k: real[k] for k in ("pobPct", "dps", "ehp", "dpsPct", "ehpPct")},
-                    "mods": [m.get("description") for key in ("implicitMods", "explicitMods", "fracturedMods", "craftedMods")
+                    "mods": [site_words(m.get("description")) for key in ("implicitMods", "explicitMods", "fracturedMods", "craftedMods")
                              for m in it.get(key) or [] if isinstance(m, dict)],
-                    "need": wanted, "url": found["url"], "links": r.get("links"), **shown,
+                    "need": wanted, "url": found["url"], "links": r.get("links"), "flask": row.get("kind") == "flask", **shown,
                     "price": {"chaos": round(cost[0], 1), "listed": found["total"], "url": found["url"]}}
     if best and best["pobPct"] >= 0.5:
         return best
     return {"note": True, "slot": slot, "need": wanted, "listed": found["total"], "url": found["url"], "tried": tried, **shown}
+
+
+def cluster_for(engine, jewel: dict, weights, budget: float | None, rate: float | None, realm: str = "kakao") -> dict | None:
+    """jewel: one entry of search.cluster_options() with a "best" swap of one notable. Asks the trade site for a
+    cluster jewel of the same kind and size with the new notable and the ones that stay, and calculates the listings."""
+    import re
+    import trade
+    best, raw, w = jewel["best"], jewel["raw"], f"{weights[0]}, {weights[1]}"
+    grant = "\n".join(jewel["enchant"])
+    kinds = trade.stat_ids("Added Small Passive Skills grant: ", "enchant")
+    kind = kinds.get(grant) or next((i for t, i in kinds.items() if t.strip() == grant.strip()), None)
+    notable = trade.stat_ids("1 Added Passive Skill is ")
+    keep = [n for n in jewel["notables"] if n != best["was"]]
+    if not kind or f"1 Added Passive Skill is {best['now']}" not in notable:
+        return None
+    sockets = re.search(r"(\d+) Added Passive Skills? (?:is|are) (?:a )?Jewel Sockets?", raw)
+    sockets = int(sockets.group(1)) if sockets else 0
+    words = lambda i, n=None: (trade.local_stat(realm, i) or trade.stat_text(i) or i).replace("#", str(n) if n is not None else "#")
+    stat, option = kind.split("|")
+    filters = [{"id": stat, "value": {"option": int(option)}},
+               {"id": "enchant.stat_3086156145", "value": {"min": jewel["nodes"], "max": jewel["nodes"]}}]
+    wanted = [{"show": words(kind).replace("\n", " / ")}, {"show": words("enchant.stat_3086156145", jewel["nodes"])}]
+    if sockets:
+        filters.append({"id": "enchant.stat_4079888060", "value": {"min": sockets, "max": sockets}})
+        wanted.append({"show": words("enchant.stat_4079888060", sockets)})
+    for name in [best["now"]] + keep:   # the new notable first: when nothing has them all, the last ones are let go
+        i = notable.get(f"1 Added Passive Skill is {name}")
+        if i:
+            filters.append({"id": i})
+            wanted.append({"show": words(i)})
+    least = len(filters) - len(keep)    # never searched without the kind, the size and the new notable
+    query = {"status": {"option": "any"}, "stats": [{"type": "and", "filters": filters}],
+             "filters": {"type_filters": {"filters": {"category": {"option": "jewel.cluster"}, "rarity": {"option": "nonunique"}}}}}
+    if budget is not None:
+        query["filters"]["trade_filters"] = {"filters": {"price": {"max": max(1, round(budget))}}}
+    found = trade.search(query, {"price": "asc"}, realm=realm, limit=LOOK)
+    while not found["total"] and len(filters) > least:
+        filters.pop()
+        wanted.pop()
+        found = trade.search(query, {"price": "asc"}, realm=realm, limit=LOOK)
+    # the jewel as PoB reads it: its own kind, size and sockets (the search asked for the same), the listing's modifiers
+    head, rows, i = [], raw.split("\n"), 0
+    while i < len(rows):
+        row = rows[i]
+        if row.startswith("Implicits:"):
+            n = int(row.split(":")[1])
+            head += rows[i:i + 1 + n]
+            break
+        if not row.startswith(("Prefix:", "Suffix:", "Unique ID:", "Crafted:", "Item Level:")):
+            head.append("Trade Listing" if i == 1 else row)
+        i += 1
+    hint = {"was": best["was"], "now": best["now"], "pobPct": best["pobPct"]}
+    top, tried = None, []
+    for listing in found["rows"]:
+        it, cost = listing["item"], in_chaos([listing], rate)
+        lines = [trade.english_line(m) for key in ("explicitMods", "fracturedMods", "craftedMods") for m in it.get(key) or [] if isinstance(m, dict)]
+        has_socket = any("4079888060" in (m.get("hash") or "") for m in it.get("enchantMods") or [] if isinstance(m, dict))
+        if not cost or None in lines or (budget is not None and cost[0] > budget) or (not sockets and has_socket):
+            tried.append("가격이나 옵션을 읽지 못함" if cost else "카오스·디바인이 아닌 값")
+            continue
+        made = "\n".join(head + lines)
+        real = json.loads(engine.run(f"return search.try_text({w}, {text(jewel['slot'])}, {text(made)})"))
+        if real.get("error") or real.get("problems"):
+            tried.append("PoB가 읽지 못함")
+            continue
+        tried.append(round(real["pobPct"], 1))
+        if not top or real["pobPct"] > top["pobPct"]:
+            top = {"kind": "rare", "slot": jewel["slot"], "slotLabel": "군 주얼", "name": " ".join(x for x in (it.get("name"), it.get("typeLine")) if x),
+                   "was": jewel["name"], "text": made, **{k: real[k] for k in ("pobPct", "dps", "ehp", "dpsPct", "ehpPct")},
+                   "mods": [site_words(m.get("description")) for key in ("explicitMods", "fracturedMods", "craftedMods") for m in it.get(key) or [] if isinstance(m, dict)],
+                   "need": wanted, "url": found["url"], "hint": hint,
+                   "price": {"chaos": round(cost[0], 1), "listed": found["total"], "url": found["url"]}}
+    if top and top["pobPct"] >= 0.5:
+        return top
+    return {"note": True, "slot": jewel["slot"], "slotLabel": "군 주얼", "need": wanted, "listed": found["total"], "url": found["url"],
+            "tried": tried, "hint": hint}
 
 
 def suggest(engine, weights=(1.0, 1.0), budget: float | None = None, say=lambda text: None, realm: str = "kakao",
@@ -422,7 +538,19 @@ def suggest(engine, weights=(1.0, 1.0), budget: float | None = None, say=lambda 
     found["budget"], found["rareNotes"] = budget, []
     slots = rare_plan(engine, parts)
     found["parts"] = sorted(parts)
-    total, done, halted = len(found["options"]) + len(slots), 0, False
+    if "flask" in parts:
+        advice = flask_advice(engine, found["ascendancy"])
+        if advice:
+            found["flaskAdvice"] = advice
+    clusters = []
+    if "cluster" in parts and engine.run("return tostring(search.cluster_options ~= nil)") == "true":
+        say("군 주얼의 주요 노드를 바꿔 보는 중")
+        c = json.loads(engine.run(f"return search.cluster_options({w}, 3)"))
+        clusters = [j for j in c.get("jewels") or [] if j.get("best")]
+        # two jewels of the same kind with the same notables get the same answer: ask once
+        seen = set()
+        clusters = [j for j in clusters if not ((key := (j["skill"], j["nodes"], tuple(j["notables"]))) in seen or seen.add(key))]
+    total, done, halted = len(found["options"]) + len(slots) + len(clusters), 0, False
 
     def limited(ex) -> bool:
         return "wait" in str(ex) or "rate limiting" in str(ex) or "no more questions" in str(ex)
@@ -448,6 +576,23 @@ def suggest(engine, weights=(1.0, 1.0), budget: float | None = None, say=lambda 
         say(f"거래소에서 더 좋은 매물을 찾는 중 ({done} / {total})")
         try:
             r = rare_for(engine, row, weights, budget, rate, realm)
+        except trade.TradeError as ex:
+            if limited(ex):
+                found["note"] = "거래소가 잠시 기다리라고 해서 일부는 묻지 못했습니다. 몇 분 뒤에 다시 해 주세요."
+                halted = True
+            continue
+        if r and r.get("note"):
+            found["rareNotes"].append(r)
+        elif r:
+            found["options"].append(r)
+    for jewel in clusters:
+        if halted or stop():
+            halted = True
+            break
+        done += 1
+        say(f"거래소에서 군 주얼을 찾는 중 ({done} / {total})")
+        try:
+            r = cluster_for(engine, jewel, weights, budget, rate, realm)
         except trade.TradeError as ex:
             if limited(ex):
                 found["note"] = "거래소가 잠시 기다리라고 해서 일부는 묻지 못했습니다. 몇 분 뒤에 다시 해 주세요."

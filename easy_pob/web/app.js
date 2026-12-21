@@ -536,9 +536,9 @@ async function openSuggest() {
   head.append(el("b", null, "자체 AI · 장비·젬 추천"), el("span", "grow"), close);
   const body = el("div", "mbody");
   body.append(el("p", null, "이 스킬을 쓰는 상위 유저들이 많이 쓰는 고유 아이템과 보조 젬을 하나씩 넣어 보고, PoB 점수가 오르는 것만 추립니다. 가격은 저장해 둔 값이 아니라 지금 한국 거래소에 물어본 값입니다."),
-    el("p", "dim", "고유 아이템은 어느 수치 이상을 사야 하는지, 희귀 아이템은 어떤 옵션 조건으로 찾았는지도 알려 줍니다. 거래소가 허용하는 속도에 맞춰 묻기 때문에 전부 찾으면 4~6분 걸립니다. 찾을 것을 줄이면 더 빨리 끝납니다. 바꾸기를 눌러야 빌드가 바뀝니다."));
+    el("p", "dim", "고유 아이템은 어느 수치 이상을 사야 하는지, 희귀 아이템은 어떤 옵션 조건으로 찾았는지도 알려 줍니다. 거래소가 허용하는 속도에 맞춰 묻기 때문에 전부 찾으면 5~7분 걸립니다. 찾을 것을 줄이면 더 빨리 끝납니다. 바꾸기를 눌러야 빌드가 바뀝니다."));
   // what to look for: every part costs questions to the trade site
-  const PARTS = [["unique", "고유 아이템·보조 젬"], ["gear", "희귀 방어구·장신구"], ["weapon", "희귀 무기·보조 장비"], ["jewel", "주얼"], ["flask", "플라스크"]];
+  const PARTS = [["unique", "고유 아이템·보조 젬"], ["gear", "희귀 방어구·장신구"], ["weapon", "희귀 무기·보조 장비"], ["jewel", "주얼"], ["cluster", "군 주얼"], ["flask", "플라스크"]];
   const partRow = el("div", "row");
   partRow.append(el("span", "dim", "찾을 것"));
   const partBox = {};
@@ -564,7 +564,7 @@ async function openSuggest() {
     const parts = PARTS.map(p => p[0]).filter(id => partBox[id].checked);
     if (!parts.length) return toast("찾을 것을 하나 이상 고르세요.");
     go.disabled = true;
-    log.replaceChildren(el("div", "dim", `후보를 계산하고 거래소에 가격을 묻는 중입니다… (${parts.length >= 4 ? "4~6분" : parts.length >= 2 ? "2~4분" : "1~2분"} 걸립니다)`));
+    log.replaceChildren(el("div", "dim", `후보를 계산하고 거래소에 가격을 묻는 중입니다… (${parts.length >= 5 ? "5~7분" : parts.length >= 2 ? "2~4분" : "1~2분"} 걸립니다)`));
     try {
       const r = await call("suggest", [goal.value, money.value === "" ? null : Number(money.value), unit.value, parts], false);
       rate = r.rate || rate;
@@ -623,16 +623,28 @@ async function openSuggest() {
           if ((p.rolls || []).length) advice += " 가격은 이 수치 이상인 매물 기준입니다.";
           line.append(el("div", "dim", advice));
         }
+        if (o.kind === "gem" && o.unseen) line.append(el("div", "down", `주의: PoB는 ${ko(o.was)}의 효과를 계산하지 못합니다(빼도 점수가 그대로입니다). 쓰는 이유가 있다면 바꾸지 마세요.`));
+        if (o.flask) line.append(el("div", "down", `주의: ${ko(o.was)}의 옵션을 잃습니다. 이동 속도·상태 이상 면역처럼 계산에 안 잡히는 옵션이면 손해일 수 있습니다.`));
         if (o.kind === "rare") {
           line.append(el("div", "dim", "이 매물의 옵션: " + o.mods.join(" · ")),
             el("div", "dim", "이렇게 찾았습니다: " + o.need.map(n => n.show).join(", ") + (r.budget != null ? `, 가격 ${Math.round(r.budget)} 카오스 이하` : "") + ". 이 매물이 팔렸으면 같은 조건의 다른 매물을 보세요."));
+          if (o.hint) line.append(el("div", "dim", `계산해 보니 주요 노드 ${ko(o.hint.was)}을(를) ${ko(o.hint.now)}(으)로 바꾸는 것이 가장 좋아서 그렇게 찾았습니다.`));
         }
         log.append(line);
       }
       for (const n of r.rareNotes || []) {
         const line = el("div", "dim");
-        line.textContent = `${n.slotLabel || ko(n.slot)} (${n.tag || "희귀"}): ${n.need.map(x => x.show).join(", ")} 조건으로 ${n.listed}개를 찾아 ${n.tried.length}개를 계산했지만, 지금 것보다 좋은 매물이 없었습니다.`;
+        line.textContent = `${n.slotLabel || ko(n.slot)} (${n.tag || "희귀"}): ${n.need.map(x => x.show).join(", ")} 조건으로 ${n.listed}개를 찾아 ${n.tried.length}개를 계산했지만, 지금 것보다 좋은 매물이 없었습니다.`
+          + (n.hint ? ` 주요 노드 ${ko(n.hint.was)}을(를) ${ko(n.hint.now)}(으)로 바꾼 군 주얼이면 점수 ${pct(n.hint.pobPct)}입니다.` : "");
         log.append(line);
+      }
+      if (r.flaskAdvice) {   // not a calculation: what other players carry in their flask slots
+        const fa = r.flaskAdvice, box = el("div", "sug");
+        box.append(el("b", null, `플라스크 비교`), el("span", "dim", `  ${fa.scope ? ko(fa.scope) + " " : ""}상위 유저 ${fa.n}명이 쓰는 것 중 이 빌드에 없는 것`));
+        for (const x of fa.kinds) box.append(el("div", null, `${Math.round(x.share * 100)}%가 사용: ${ko(x.name)}`));
+        for (const x of fa.mods) box.append(el("div", null, `${Math.round(x.share * 100)}%가 사용하는 옵션: ${ko(x.line)}`));
+        box.append(el("div", "dim", "PoB는 생명력 플라스크나 출혈 면역 같은 효과를 계산하지 못해서, 점수 대신 다른 유저와 비교한 것입니다. 수치는 예시입니다."));
+        log.append(box);
       }
       const notes = ["점수는 PoB 계산(피해 × 생존력)입니다. 가격은 싼 매물 다섯 개의 가운데 값(희귀 아이템은 그 매물의 값)이며, 부른 값이라 실제 거래가와 다를 수 있습니다. \"거래소에서 보기\"는 브라우저에서 거래소 사이트에 로그인되어 있어야 열립니다."];
       if (r.note) notes.push(r.note);

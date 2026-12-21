@@ -79,8 +79,8 @@ controls.budget = new("ButtonControl"):ButtonControl(nil, {
 	function() ai.budget = ai.budget % #BUDGETS + 1 end)
 controls.budget.enabled = function() return not ai.busy end
 -- What a suggestion run looks for. Every part costs questions to the trade site, so fewer parts answer sooner.
-local PARTS = { { nil, "전부 (4~6분)" }, { "unique", "고유 아이템·보조 젬" }, { "gear", "희귀 방어구·장신구" },
-	{ "weapon", "희귀 무기·보조 장비" }, { "jewel,flask", "주얼·플라스크" } }
+local PARTS = { { nil, "전부 (5~7분)" }, { "unique", "고유 아이템·보조 젬" }, { "gear", "희귀 방어구·장신구" },
+	{ "weapon", "희귀 무기·보조 장비" }, { "jewel,cluster,flask", "주얼·군 주얼·플라스크" } }
 ai.parts = 1
 controls.parts = new("ButtonControl"):ButtonControl(nil, {
 	function() local x = panelRect() return x + PAD end, 140, 336, 26 },
@@ -246,9 +246,9 @@ local INTRO = "지금 열려 있는 빌드의 패시브 트리를 다듬습니�
 	.. "목표를 고르고 [트리 다듬기 시작]을 누르세요. 한 단계마다 몇 초씩 화면이 멈춥니다.\n"
 	.. "바뀐 트리가 마음에 안 들면 트리 탭에서 Ctrl+Z로 한 단계씩 되돌립니다.\n\n"
 	.. "[장비·젬 추천]은 이 스킬의 상위 유저들이 쓰는 고유 아이템과 보조 젬을 넣어 보고, 점수가 오르는 것을 "
-	.. "지금 한국 거래소 가격과 함께 알려 줍니다. 희귀 아이템(방어구, 장신구, 무기, 주얼)과 플라스크도 찾아보고, 같이 사면 좋은 묶음도 알려 줍니다. "
+	.. "지금 한국 거래소 가격과 함께 알려 줍니다. 희귀 아이템(방어구, 장신구, 무기, 주얼, 군 주얼)과 플라스크도 찾아보고, 같이 사면 좋은 묶음도 알려 줍니다. "
 	.. "[찾을 것]에서 한 가지만 고르면 더 빨리 끝납니다. "
-	.. "거래소가 허용하는 속도에 맞춰 묻기 때문에 전부 찾으면 4~6분 걸립니다. 빌드는 바꾸지 않습니다. "
+	.. "거래소가 허용하는 속도에 맞춰 묻기 때문에 전부 찾으면 5~7분 걸립니다. 빌드는 바꾸지 않습니다. "
 	.. "옆의 예산 버튼을 누르면 예산이 바뀝니다."
 
 function panel.draw()

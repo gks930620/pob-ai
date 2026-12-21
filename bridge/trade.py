@@ -218,6 +218,11 @@ def local_stat(realm: str, stat_id: str) -> str | None:
     return hit[1].get(stat_id)
 
 
+def stat_ids(prefix: str, kind: str = "explicit") -> dict[str, str]:
+    """Filter ids by their English wording, for the wordings that start with `prefix` ("1 Added Passive Skill is ")."""
+    return {e["text"]: e["id"] for g in _data("global", "stats") if g["id"] == kind for e in g["entries"] if e["text"].startswith(prefix)}
+
+
 def stat_text(stat_id: str) -> str | None:
     """The English wording of a trade filter id ("explicit.stat_3299347043" -> "+# to maximum Life")."""
     hit = _memory.get("stat_texts")
@@ -234,6 +239,8 @@ def english_line(mod: dict) -> str | None:
     if not text or "\n" in text:
         return None
     text = text.replace(" (Local)", "")
+    if "#" not in text:   # a line without a number to fill in ("1 Added Passive Skill is Feed the Fury")
+        return text
     values = [v.lstrip("+") for v in NUM.findall(mod.get("description") or "")]
     if text.count("#") != len(values):
         return None
@@ -401,6 +408,14 @@ def currency_rate(want: str = "divine", have: str = "chaos", realm: str | None =
     realm = _realm(realm)
     league = league or current_league(realm)
     site = REALMS[realm]
+    # the rate moves by the hour, not by the minute, and the exchange is the address the site is strictest about:
+    # one answer serves every question of the next ten minutes, also those of a program started later
+    kept = CACHE_DIR / f"trade_rate_{realm}_{re.sub(r'[^A-Za-z0-9]+', '_', league)}_{want}_{have}.json"
+    try:
+        if time.time() - kept.stat().st_mtime < RESULT_TTL:
+            return json.loads(kept.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
     ratios, status = [], "online"
     for status in ("online", "any"):   # a small realm at a quiet hour has nobody online selling: then the offers left standing
         body = {"query": {"status": {"option": status}, "have": [have], "want": [want]}, "sort": {"have": "asc"}, "engine": "new"}
@@ -426,6 +441,12 @@ def currency_rate(want: str = "divine", have: str = "chaos", realm: str | None =
         # standing offers go back weeks and the cheap end is bait (1 chaos for a divine): the middle of the
         # offers of the last three days, or of all of them when there are too few of those
         rate = statistics.median(recent if len(recent) >= 3 else ratios)
-    return {"realm": realm, "league": league, "want": want, "have": have, "sellers": status,
-            "rate": round(rate, 2), "offers": len(ratios),
-            "meaning": f"1 {want} costs about this many {have}"}
+    result = {"realm": realm, "league": league, "want": want, "have": have, "sellers": status,
+              "rate": round(rate, 2), "offers": len(ratios),
+              "meaning": f"1 {want} costs about this many {have}"}
+    try:
+        CACHE_DIR.mkdir(exist_ok=True)
+        kept.write_text(json.dumps(result), encoding="utf-8")
+    except OSError:
+        pass
+    return result

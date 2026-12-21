@@ -662,9 +662,11 @@ function search.apply_text(slotName, text)
 	if not slot or not ok or not item or not item.base or not build.itemsTab:IsItemValidForSlot(item, slotName) then
 		return dkjson.encode({ error = "item not usable" })
 	end
+	local saved = item.clusterJewel and snapshot()
 	build.itemsTab:AddItem(item, true)
 	slot:SetSelItemId(item.id)
 	build.itemsTab:PopulateSlots()
+	if saved then restore(saved) end   -- keep what was allocated in and behind the cluster jewel
 	build.itemsTab:AddUndoState()
 	recalc()
 	local o = build.calcsTab.mainOutput
@@ -691,6 +693,27 @@ function search.apply_item(slotName, title)
 end
 
 -- Other supports for the main skill: for each promising one, the support it would best replace.
+-- Supports taken for what Path of Building does not put a number on: how much of the screen a skill covers,
+-- how it is delivered (totem, trap, mine, trigger), what it costs, how life comes back. PoB sees them as worth
+-- little or as a loss ("less damage"), so the search would always swap them for damage. They are never the gem
+-- a suggestion throws out. Names without "Support" and without "Awakened".
+local UTILITY = {}
+for _, n in ipairs({
+	"Returning Projectiles", "Greater Multiple Projectiles", "Multiple Projectiles", "Chain", "Greater Chain", "Fork", "Greater Fork",
+	"Pierce", "Volley", "Greater Volley", "Increased Area of Effect", "Faster Projectiles", "Melee Splash", "Ancestral Call",
+	"Arrow Nova", "Spell Cascade", "Windburst",
+	"Life Leech", "Energy Leech", "Mana Leech", "Life Gain on Hit", "Lifetap", "Arrogance",
+	"Spell Totem", "Ballista Totem", "Multiple Totems", "Trap", "Blastchain Mine", "High-Impact Mine", "Locus Mine", "Multiple Traps",
+	"Cluster Traps", "Minefield", "Charged Mines", "Cast On Critical Strike", "Cast when Damage Taken", "Cast on Melee Kill",
+	"Cast while Channelling", "Cast While Channelling", "Cast when Stunned", "Cast on Death", "Cast on Ward Break", "Automation",
+	"Hextouch", "Mark On Hit", "Manaforged Arrows", "Focused Ballista", "Eternal Blessing", "Divine Blessing", "Blasphemy",
+	"Cursed Ground", "Generosity", "Guardian's Blessing",
+	"Culling Strike", "Item Rarity", "Blind", "Knockback", "Stun", "Chance to Flee" }) do UTILITY[n] = true end
+local function utility(name)
+	return name and UTILITY[(name:gsub(" Support$", ""):gsub("^Awakened ", ""))] or false
+end
+search.is_utility = utility
+
 local function usedBy(name)   -- share of this skill's top players with this support; 0 when unknown
 	local t = search.gemTaste and name and (search.gemTaste[name] or search.gemTaste[(name:gsub(" Support$", ""))])
 	return t and (t + 0.5) or 0
@@ -713,6 +736,18 @@ function search.gem_options(dpsWeight, ehpWeight, tasteJson, top)
 	local s0, p0 = score(base), problems(base)
 	local present = {}
 	for _, g in ipairs(saved) do present[g.nameSpec] = true end
+	-- a support whose removal costs PoB's score nothing does something PoB cannot see, or nothing at all:
+	-- the suggestion to replace it says so (unseen), and the player decides
+	local unseen = {}
+	for i, old in ipairs(saved) do
+		local ge = old.gemData and old.gemData.grantedEffect
+		if ge and ge.support and old.enabled ~= false then
+			local list = {}
+			for j, x in ipairs(saved) do if j ~= i then list[#list + 1] = x end end
+			local o = try(list)
+			unseen[i] = o and score(o) >= s0 * 0.995 or false
+		end
+	end
 	search.priced = true
 	local ranked = {}
 	for _, g in pairs(build.data.gems) do
@@ -735,7 +770,8 @@ function search.gem_options(dpsWeight, ehpWeight, tasteJson, top)
 			-- PoB cannot value everything a support does (Returning Projectiles: clear speed). One that a good
 			-- share of this skill's top players use is not thrown out for one that fewer of them use.
 			local shareOld, shareNew = usedBy(old.nameSpec), usedBy(g.name)
-			if ge and ge.support and old.enabled ~= false and not (shareOld >= 0.3 and shareOld > shareNew) then
+			if ge and ge.support and old.enabled ~= false and not utility(old.nameSpec)
+				and not (shareOld >= 0.3 and shareOld > shareNew) then
 				local list = {}
 				for j, x in ipairs(saved) do list[j] = x end
 				list[i] = newGem(g, nil, old.quality)
@@ -745,7 +781,8 @@ function search.gem_options(dpsWeight, ehpWeight, tasteJson, top)
 						pobPct = (score(o) / s0 - 1) * 100, dps = dpsOf(o), ehp = ehpOf(o),
 						dpsPct = (dpsOf(o) / math.max(dpsOf(base), 1) - 1) * 100,
 						ehpPct = (ehpOf(o) / math.max(ehpOf(base), 1) - 1) * 100,
-						share = search.gemTaste and search.gemTaste[g.name] and (search.gemTaste[g.name] + 0.5) or nil }
+						share = search.gemTaste and search.gemTaste[g.name] and (search.gemTaste[g.name] + 0.5) or nil,
+						unseen = unseen[i] or nil }
 				end
 			end
 		end
@@ -789,13 +826,18 @@ local function putOn(slotName, item)
 	local tab = build.itemsTab
 	local slot = tab.slots[slotName]
 	local old = slot.selItemId
+	-- another cluster jewel rebuilds its part of the tree and PoB drops what was allocated behind it:
+	-- the allocation is put back, both when the jewel goes in and when it comes out
+	local saved = item.clusterJewel and snapshot()
 	tab:AddItem(item, true)
 	slot:SetSelItemId(item.id)
 	tab:PopulateSlots()
+	if saved then restore(saved) end
 	return function()   -- take it off again
 		slot:SetSelItemId(old)
 		tab:DeleteItem(item, true)
 		tab:PopulateSlots()
+		if saved then restore(saved) end
 	end
 end
 
@@ -822,12 +864,15 @@ function search.try_text(dpsWeight, ehpWeight, slotName, text)
 	local base = build.calcsTab.mainOutput
 	local s0, p0 = score(base), problems(base)
 	local b = { dps = dpsOf(base), ehp = ehpOf(base) }
+	local saved = item.clusterJewel and snapshot()   -- see cluster_options
 	local off = putOn(slotName, item)
+	if saved then restore(saved) end
 	recalc()
 	local o = build.calcsTab.mainOutput
 	local r = { pobPct = (score(o) / s0 - 1) * 100, dps = dpsOf(o), ehp = ehpOf(o), problems = problems(o) > p0,
 		dpsPct = (dpsOf(o) / math.max(b.dps, 1) - 1) * 100, ehpPct = (ehpOf(o) / math.max(b.ehp, 1) - 1) * 100 }
 	off()
+	if saved then restore(saved) end
 	recalc()
 	return dkjson.encode(r)
 end
@@ -1232,4 +1277,116 @@ function search.rare_slots()
 		end
 	end
 	return dkjson.encode({ slots = out }, { empty_table_as_array = true })
+end
+
+
+-- The five flasks as they are: kind (base name; a unique by its own name) and the modifier lines of the others.
+-- Life and mana flasks do nothing to PoB's numbers, so they are compared with what the top players carry
+-- (추천/recommend.py flask_advice) instead of being calculated.
+function search.flasks()
+	local out = {}
+	for i = 1, 5 do
+		local slot = build.itemsTab.slots["Flask " .. i]
+		local item = slot and build.itemsTab.items[slot.selItemId]
+		if item and item.base then
+			local unique = item.rarity == "UNIQUE" or item.rarity == "RELIC"
+			local row = { slot = "Flask " .. i, kind = unique and (item.title or item.name) or item.baseName, unique = unique or nil, lines = {} }
+			if not unique then
+				for _, list in ipairs({ item.implicitModLines or {}, item.explicitModLines or {} }) do
+					for _, m in ipairs(list) do
+						if m.line and not m.line:find("^Used ") and not m.line:find("^Reused ") then row.lines[#row.lines + 1] = m.line end
+					end
+				end
+			end
+			out[#out + 1] = row
+		end
+	end
+	return dkjson.encode({ flasks = out }, { empty_table_as_array = true })
+end
+
+
+-- Cluster jewels. A cluster jewel is its notables: for every rare cluster jewel in an allocated socket, each notable
+-- is swapped for every other notable that kind of jewel can roll, the jewel is worn and PoB calculates.
+-- Returns, per jewel, the best swap; the trade site is then asked for a jewel with those notables.
+local function clusterNotables(tag)
+	local out, seen = {}, {}
+	for _, mod in pairs(build.data.itemMods.JewelCluster or {}) do
+		local name = mod[1] and mod[1]:match("^1 Added Passive Skill is (.+)$")
+		if name and not seen[name] and mod.weightKey then
+			for i, key in ipairs(mod.weightKey) do
+				if key == tag and (mod.weightVal[i] or 0) > 0 then seen[name] = true out[#out + 1] = name break end
+			end
+		end
+	end
+	table.sort(out)
+	return out
+end
+
+function search.cluster_options(dpsWeight, ehpWeight, most)
+	W.dps, W.ehp = dpsWeight or 1, ehpWeight or 1
+	recalc()
+	local tab, spec = build.itemsTab, build.spec
+	local base = build.calcsTab.mainOutput
+	local s0, p0, n0 = score(base), problems(base), spec:CountAllocNodes()
+	if s0 <= 0 then return dkjson.encode({ error = "nothing to score" }) end
+	local b = { dps = dpsOf(base), ehp = ehpOf(base) }
+	-- wearing another cluster jewel rebuilds its part of the tree and PoB drops what was allocated behind it
+	-- (a jewel in its socket, the nodes of that jewel): the allocation is put back after every change
+	local saved = snapshot()
+	local jewels = {}
+	for _, slot in ipairs(tab.orderedSlots) do
+		local item = tab.items[slot.selItemId]
+		if slot.nodeId and item and item.clusterJewel and item.rarity ~= "UNIQUE" and item.rarity ~= "RELIC" and spec.allocNodes[slot.nodeId] then
+			jewels[#jewels + 1] = { slot = slot, item = item }
+		end
+	end
+	-- the larger the jewel, the more it carries: large ones first, and no more than `most` of them
+	table.sort(jewels, function(x, y) return (x.item.clusterJewel.sizeIndex or 0) > (y.item.clusterJewel.sizeIndex or 0) end)
+	local out = {}
+	for k = 1, math.min(most or 3, #jewels) do
+		local slot, item = jewels[k].slot, jewels[k].item
+		local raw = item:BuildRaw()
+		local lines, have = {}, {}
+		for line in (raw .. "\n"):gmatch("(.-)\n") do
+			lines[#lines + 1] = line
+			local name = line:match("1 Added Passive Skill is (.+)$")
+			if name and not name:find("Jewel Socket") then have[name] = #lines end
+		end
+		local skill = item.clusterJewelSkill
+		local row = { slot = slot.slotName, name = item.title or item.name, base = item.baseName, skill = skill,
+			nodes = item.clusterJewelNodeCount, notables = {}, raw = raw,
+			enchant = item.clusterJewel.skills[skill] and item.clusterJewel.skills[skill].enchant or {} }
+		for name in pairs(have) do row.notables[#row.notables + 1] = name end
+		table.sort(row.notables)
+		local best
+		for _, cand in ipairs(clusterNotables(skill)) do
+			if not have[cand] then
+				for old, at in pairs(have) do
+					local written = lines[at]
+					lines[at] = written:gsub("1 Added Passive Skill is .+$", "1 Added Passive Skill is " .. cand)
+					local ok, made = pcall(function() return new("Item"):Item(table.concat(lines, "\n")) end)
+					lines[at] = written
+					if ok and made and made.base then
+						local off = putOn(slot.slotName, made)
+						restore(saved)
+						recalc()
+						local o = build.calcsTab.mainOutput
+						search.calcs = (search.calcs or 0) + 1
+						local s1 = score(o)
+						if s1 > s0 * 1.01 and problems(o) <= p0 and spec:CountAllocNodes() <= n0 and (not best or s1 > best.s) then
+							best = { s = s1, was = old, now = cand, pobPct = (s1 / s0 - 1) * 100, dps = dpsOf(o), ehp = ehpOf(o),
+								dpsPct = (dpsOf(o) / math.max(b.dps, 1) - 1) * 100, ehpPct = (ehpOf(o) / math.max(b.ehp, 1) - 1) * 100 }
+						end
+						off()
+						restore(saved)
+					end
+				end
+			end
+		end
+		recalc()
+		if best then best.s = nil row.best = best end
+		out[#out + 1] = row
+	end
+	recalc()
+	return dkjson.encode({ jewels = out, total = #jewels }, { empty_table_as_array = true })
 end

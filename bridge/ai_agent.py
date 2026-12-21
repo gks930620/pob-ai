@@ -198,6 +198,9 @@ class Agent:
             wanted = {x for o in options for x in (o["name"], o.get("was"), o.get("slot")) if x}
             wanted |= {x for o in options for roll in o.get("rolls") or [] for x in (roll["want"], roll["best"])}
             wanted |= {n["slot"] for n in r.get("rareNotes") or []}
+            wanted |= {x for n in list(r.get("rareNotes") or []) + options if n.get("hint") for x in (n["hint"]["was"], n["hint"]["now"])}
+            fa = r.get("flaskAdvice") or {}
+            wanted |= {x["line"] for x in fa.get("mods") or []} | {x["name"] for x in fa.get("kinds") or []} | ({fa["scope"]} if fa.get("scope") else set())
             names = g.call("ai_names", sorted(wanted))
             ko = lambda n: names.get(n, n) if isinstance(names, dict) else n
             rate = r.get("rate")
@@ -234,6 +237,10 @@ class Agent:
                     extra.append("6링크 매물 기준")
                 if o["kind"] == "gem":
                     extra.append(f"레벨 {o['level']} 이상 기준")
+                    if o.get("unseen"):
+                        extra.append(f"주의: PoB는 {ko(o['was'])}의 효과를 계산하지 못합니다(빼도 점수가 그대로). 쓰는 이유가 있다면 바꾸지 마세요")
+                if o.get("flask"):
+                    extra.append(f"주의: {ko(o['was'])}의 옵션을 잃습니다. 이동 속도·상태 이상 면역처럼 계산에 안 잡히는 옵션이면 손해일 수 있습니다")
                 text = (f"{n}. {title(o)}\n   점수 {o['pobPct']:+.1f}%  (피해 {o['dpsPct']:+.1f}%, 생존 {o['ehpPct']:+.1f}%)\n   {price}"
                         + (f"\n   {' · '.join(extra)}" if extra else ""))
                 if o["kind"] == "item" and o.get("lowPct") is not None:
@@ -248,12 +255,21 @@ class Agent:
                 if o["kind"] == "rare":
                     text += "\n   매물 옵션: " + " · ".join(o["mods"])
                     text += "\n   찾은 조건: " + ", ".join(x["show"] for x in o["need"])
+                    if o.get("hint"):
+                        text += f"\n   계산해 보니 주요 노드 {ko(o['hint']['was'])}을(를) {ko(o['hint']['now'])}(으)로 바꾸는 것이 가장 좋아서 그렇게 찾았습니다"
                 self.say(g, "step" if o.get("affordable") is not False else "info", text)
             for note in r.get("rareNotes") or []:
                 self.say(g, "info", f"{where(note)} ({note.get('tag', '희귀')}): " + ", ".join(x["show"] for x in note["need"])
-                         + f" 조건으로 {note['listed']}개를 찾아 {len(note['tried'])}개를 계산했지만, 지금 것보다 좋은 매물이 없었습니다.")
+                         + f" 조건으로 {note['listed']}개를 찾아 {len(note['tried'])}개를 계산했지만, 지금 것보다 좋은 매물이 없었습니다." + (f" 주요 노드 {ko(note['hint']['was'])}을(를) {ko(note['hint']['now'])}(으)로 바꾼 군 주얼이면 점수 {note['hint']['pobPct']:+.1f}%입니다." if note.get("hint") else ""))
             if not options:
                 self.say(g, "info", "점수가 오르는 후보를 찾지 못했습니다. 지금 장비와 젬이 이미 좋습니다.")
+            if fa:   # not a calculation: what other players carry in their flask slots
+                who = f"{ko(fa['scope'])} 상위 유저" if fa.get("scope") else "상위 유저"
+                lines = [f"플라스크 비교 ({who} {fa['n']}명이 쓰는 것 중 이 빌드에 없는 것)"]
+                lines += [f"   {x['share'] * 100:.0f}%가 사용: {ko(x['name'])}" for x in fa["kinds"]]
+                lines += [f"   {x['share'] * 100:.0f}%가 사용하는 옵션: {ko(x['line'])}" for x in fa["mods"]]
+                lines.append("   PoB는 생명력 플라스크나 출혈 면역 같은 효과를 계산하지 못해서, 점수 대신 다른 유저와 비교한 것입니다. 수치는 예시입니다.")
+                self.say(g, "info", "\n".join(lines))
             tail = "빌드는 바꾸지 않았습니다. 마음에 드는 것은 PoB에서 직접 바꿔 보세요.\n점수는 PoB 계산(피해 x 생존력)입니다. 가격은 싼 매물 다섯 개의 가운데 값(희귀 아이템은 그 매물의 값)이고, 부른 값이라 실제 거래가와 다를 수 있습니다."
             if r.get("note"):
                 tail += "\n" + r["note"]

@@ -261,6 +261,9 @@ def api(fn: str, args: list) -> object:
         names = {x for o in r.get("options", []) for x in (o["name"], o.get("was"), o.get("slot")) if x}
         names |= {x for o in r.get("options", []) for roll in o.get("rolls") or [] for x in (roll["want"], roll["best"])}
         names |= {n["slot"] for n in r.get("rareNotes") or []}
+        names |= {x for n in list(r.get("rareNotes") or []) + list(r.get("options") or []) if n.get("hint") for x in (n["hint"]["was"], n["hint"]["now"])}
+        fa = r.get("flaskAdvice") or {}
+        names |= {x["line"] for x in fa.get("mods") or []} | {x["name"] for x in fa.get("kinds") or []} | ({fa["scope"]} if fa.get("scope") else set())
         r["names"] = e.call("easy_names", sorted(names))
         return r
     if fn == "suggest_apply":   # args: the options as suggest gave them (one, or the steps of a set)

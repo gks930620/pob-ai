@@ -11,8 +11,10 @@ Then both versions answer the same questions and the answers are compared.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import random
+import re
 import sys
 import time
 from pathlib import Path
@@ -44,11 +46,49 @@ class Asked:
         self.advice = code
 
 
+FLASK_SLOT = re.compile(r'<Slot[^>]*itemId="(\d+)"[^>]*name="Flask \d"|<Slot[^>]*name="Flask \d"[^>]*itemId="(\d+)"')
+NUMBER = re.compile(r"\d+(?:\.\d+)?")
+_flask_bases: list[str] = []
+
+
+def flasks_of(xml: str) -> tuple[set[str], dict[str, str]]:
+    """The flasks of one build file: the kinds carried (base names; a unique flask by its own name) and the
+    modifier lines of the magic ones, numbers replaced by #, each with the line as it was written."""
+    if not _flask_bases:
+        text = (HERE.parent.parent / "pob" / "src" / "Data" / "Bases" / "flask.lua").read_text(encoding="utf-8")
+        _flask_bases.extend(sorted(re.findall(r'itemBases\["([^"]+)"\]', text), key=len, reverse=True))
+    kinds, lines = set(), {}
+    for m in FLASK_SLOT.finditer(xml):
+        item = re.search(r'<Item id="%s"[^>]*>\s*(.*?)</Item>' % (m.group(1) or m.group(2)), xml, re.S)
+        if not item:
+            continue
+        rows = [html.unescape(x.strip()) for x in item.group(1).split("\n") if x.strip()]
+        if len(rows) < 2:
+            continue
+        if "UNIQUE" in rows[0]:
+            kinds.add(rows[1])
+            continue
+        base = next((b for b in _flask_bases if b in rows[1] or (len(rows) > 2 and b == rows[2])), None)
+        if base:
+            kinds.add(base)
+        start = next((i for i, x in enumerate(rows) if x.startswith("Implicits:")), None)
+        for x in rows[start + 1:] if start is not None else []:
+            if x.startswith("<"):
+                break
+            x = re.sub(r"^(\{[^}]*\})+", "", x)
+            if x and not x.startswith("Used when") and not x.startswith("Reused at") and not x.startswith("Used "):
+                lines.setdefault(NUMBER.sub("#", x), x)
+    return kinds, lines
+
+
 def usage(league: str) -> None:
     """Count what the top players use, per main skill and per ascendancy: support gems linked to the
     main skill, unique items worn and mastery effects chosen. Shares only, no characters. The suggestions (추천/recommend.py)
     try only what a fair share of them uses."""
     skills, ascs, everyone, masteries, builds = {}, {}, {}, {}, 0
+    flask_all = {"n": 0, "kinds": {}, "mods": {}, "example": {}}
+    flask_asc: dict[str, dict] = {}
+    pob = HERE.parent / "data" / league / "pob"
     for line in (HERE.parent / "data" / league / "summary.jsonl").open(encoding="utf-8"):
         r = json.loads(line)
         info = r.get("info") or {}
@@ -80,6 +120,18 @@ def usage(league: str) -> None:
                     t["supports"][name] = t["supports"].get(name, 0) + 1
         for name in uniques:
             everyone[name] = everyone.get(name, 0) + 1
+        try:
+            kinds, lines = flasks_of((pob / f"{int(r['rank']):05d}.xml").read_text(encoding="utf-8"))
+        except (OSError, KeyError, ValueError):
+            kinds, lines = set(), {}
+        if kinds:
+            for t in (flask_all, flask_asc.setdefault(info.get("ascendancy") or "?", {"n": 0, "kinds": {}, "mods": {}, "example": {}})):
+                t["n"] += 1
+                for k in kinds:
+                    t["kinds"][k] = t["kinds"].get(k, 0) + 1
+                for k, written in lines.items():
+                    t["mods"][k] = t["mods"].get(k, 0) + 1
+                    t["example"].setdefault(k, written)
     def shares(t):   # leave out what a single player uses
         return {"n": t["n"], **{k: {name: short(c / t["n"]) for name, c in t[k].items() if c >= 2}
                                 for k in ("supports", "uniques") if k in t}}
@@ -90,6 +142,13 @@ def usage(league: str) -> None:
            # mastery effects are named by their first line, as bridge.tree() writes them
            "all": {"n": builds, "uniques": {name: short(c / builds) for name, c in everyone.items() if c >= 5},
                    "masteries": {name: short(c / builds) for name, c in masteries.items() if c >= 5}}}
+    def flask_shares(t):   # what at least a tenth of them carry; the example line is for showing it in Korean
+        return {"n": t["n"], "kinds": {k: short(c / t["n"]) for k, c in t["kinds"].items() if c / t["n"] >= 0.1 and c >= 3},
+                "mods": {k: [short(c / t["n"]), t["example"][k]] for k, c in t["mods"].items() if c / t["n"] >= 0.1 and c >= 3}}
+    out["all"]["flasks"] = flask_shares(flask_all)
+    for k, t in flask_asc.items():
+        if k in out["ascs"] and t["n"] >= 20:
+            out["ascs"][k]["flasks"] = flask_shares(t)
     target = OUT.parent / "usage.json"
     target.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print(f"{target}: {target.stat().st_size / 1e3:.0f} KB, {builds} builds, {len(out['skills'])} skills")
