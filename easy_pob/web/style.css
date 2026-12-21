@@ -129,3 +129,5 @@ main { flex: 1; display: grid; grid-template-columns: 270px minmax(430px, 520px)
 .sug button { margin-left: 8px; padding: 1px 10px; }
 .aisum { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 6px !important; color: var(--gold); }
 .gemRow .gname.ln { flex: 0 1 46%; }
+label.part { margin-right: 10px; white-space: nowrap; cursor: pointer; }
+label.part input { vertical-align: middle; }

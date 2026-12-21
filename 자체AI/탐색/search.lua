@@ -691,6 +691,11 @@ function search.apply_item(slotName, title)
 end
 
 -- Other supports for the main skill: for each promising one, the support it would best replace.
+local function usedBy(name)   -- share of this skill's top players with this support; 0 when unknown
+	local t = search.gemTaste and name and (search.gemTaste[name] or search.gemTaste[(name:gsub(" Support$", ""))])
+	return t and (t + 0.5) or 0
+end
+
 function search.gem_options(dpsWeight, ehpWeight, tasteJson, top)
 	W.dps, W.ehp = dpsWeight or 1, ehpWeight or 1
 	if tasteJson then search.gemTaste = dkjson.decode(tasteJson) end
@@ -727,7 +732,10 @@ function search.gem_options(dpsWeight, ehpWeight, tasteJson, top)
 		local g, best = ranked[k].g
 		for i, old in ipairs(saved) do
 			local ge = old.gemData and old.gemData.grantedEffect
-			if ge and ge.support and old.enabled ~= false then
+			-- PoB cannot value everything a support does (Returning Projectiles: clear speed). One that a good
+			-- share of this skill's top players use is not thrown out for one that fewer of them use.
+			local shareOld, shareNew = usedBy(old.nameSpec), usedBy(g.name)
+			if ge and ge.support and old.enabled ~= false and not (shareOld >= 0.3 and shareOld > shareNew) then
 				local list = {}
 				for j, x in ipairs(saved) do list[j] = x end
 				list[i] = newGem(g, nil, old.quality)
@@ -988,6 +996,13 @@ end
 -- top players who chose it }; as with notables, what players value counts as a bonus, and an effect
 -- hardly anybody picks is not tried at all.
 -- ---------------------------------------------------------------------------
+-- One mastery effect that raises the score by more than an eighth has usually switched a condition on in
+-- PoB by itself ("You count as on Low Life..."), which is only true for a build played that way.
+-- Such a jump is believed only when a good share of the top players chose that effect.
+local function believable(ratio, share)
+	return ratio <= 1.12 or share >= 0.3
+end
+
 function search.mastery_round(dpsWeight, ehpWeight, likedJson)
 	W.dps, W.ehp = dpsWeight or 1, ehpWeight or 1
 	local liked = likedJson and dkjson.decode(likedJson) or nil
@@ -1021,7 +1036,8 @@ function search.mastery_round(dpsWeight, ehpWeight, likedJson)
 					search.calcs = (search.calcs or 0) + 1
 					local s1 = score(o)
 					local felt = s1 * math.exp((search.beta or 0.3) * (share(effect) - share(now)))
-					if s1 > s0 * 1.002 and felt > s0 * 1.002 and problems(o) <= p0 and (not best or felt > best.felt) then
+					if s1 > s0 * 1.002 and felt > s0 * 1.002 and problems(o) <= p0 and believable(s1 / s0, share(effect))
+						and (not best or felt > best.felt) then
 						best = { felt = felt, node = node, effect = effect, was = now, s = s1, dps = dpsOf(o), ehp = ehpOf(o) }
 					end
 					set(node, now)
@@ -1079,3 +1095,141 @@ function search.rare_weights(dpsWeight, ehpWeight, slotName, testsJson)
 		links = linksIn(slotName), subType = cur.base.subType })
 end
 
+
+
+-- A mastery the tree does not have yet. It costs a point, which comes from the least useful single
+-- point of the tree; the change is kept only when PoB's score rises.
+function search.mastery_add(dpsWeight, ehpWeight, likedJson)
+	W.dps, W.ehp = dpsWeight or 1, ehpWeight or 1
+	local liked = likedJson and dkjson.decode(likedJson) or nil
+	local spec = build.spec
+	recalc()
+	local before = build.calcsTab.mainOutput
+	local s0, p0 = score(before), problems(before)
+	if s0 <= 0 then return dkjson.encode({ error = "nothing to score" }) end
+	local beta = search.beta or 0.3
+	local used = {}
+	for _, eid in pairs(spec.masterySelections) do used[eid] = true end
+	local function share(effect) return liked and (liked[effect.sd[1]] or 0) or 0 end
+	local FIELDS = { "sd", "allMasteryOptions", "modList", "mods", "modKey", "reminderText" }
+	local function keep(node) local t = {} for _, k in ipairs(FIELDS) do t[k] = node[k] end return t end
+	local function back(node, t) for _, k in ipairs(FIELDS) do node[k] = t[k] end end
+	local function set(node, effect)
+		node.sd = effect.sd
+		node.allMasteryOptions = false
+		spec.tree:ProcessStats(node)
+	end
+	-- 1. what each effect of each mastery within reach would add, if there were a point for it
+	local calc = build.calcsTab:GetMiscCalculator()
+	local cands = {}
+	for _, node in pairs(spec.nodes) do
+		if node.type == "Mastery" and not node.alloc and plain(node) and node.path and node.pathDist == 1 and node.masteryEffects
+			and not (spec.hashOverrides and spec.hashOverrides[node.id]) then
+			local orig = keep(node)
+			for _, fx in ipairs(node.masteryEffects) do
+				local effect = spec.tree.masteryEffects[fx.effect]
+				if effect and not used[effect.id] and (not liked or share(effect) >= 0.05) then
+					set(node, effect)
+					local ok, o = pcall(function() return calc({ addNodes = { [node] = true } }, false) end)
+					search.calcs = (search.calcs or 0) + 1
+					if ok and o and score(o) > s0 * 1.002 and problems(o) <= p0 and believable(score(o) / s0, share(effect)) then
+						cands[#cands + 1] = { node = node, effect = effect, felt = score(o) * math.exp(beta * share(effect)) }
+					end
+				end
+			end
+			back(node, orig)
+		end
+	end
+	if #cands == 0 then
+		recalc()
+		return dkjson.encode({ improved = false })
+	end
+	table.sort(cands, function(a, b) return a.felt > b.felt end)
+	-- 2. the point: one of the four single points whose loss costs least, tried for real
+	local list, best = removable(1), nil
+	local function swap(c, r)
+		spec:DeallocNode(r.node)
+		if not (c.node.path and c.node.pathDist == 1) then return false end   -- the point held the mastery's own notable
+		set(c.node, c.effect)
+		spec.masterySelections[c.node.id] = c.effect.id
+		spec:AllocNode(c.node)
+		recalc()
+		return true
+	end
+	for i = 1, math.min(3, #cands) do
+		local c = cands[i]
+		for k = 1, math.min(4, #list) do
+			local r = list[k]
+			local saved, usedBefore, orig = snapshot(), spec:CountAllocNodes(), keep(c.node)
+			if swap(c, r) then
+				local o = build.calcsTab.mainOutput
+				local s1 = score(o)
+				local felt = s1 * liking(-r.taste) * math.exp(beta * share(c.effect))
+				if s1 > s0 * 1.002 and felt > s0 * 1.002 and problems(o) <= p0 and spec:CountAllocNodes() <= usedBefore
+					and (not best or felt > best.felt) then
+					best = { felt = felt, c = c, r = r, s = s1, dps = dpsOf(o), ehp = ehpOf(o) }
+				end
+			end
+			restore(saved)
+			back(c.node, orig)
+			recalc()
+		end
+	end
+	if not best then return dkjson.encode({ improved = false }) end
+	swap(best.c, best.r)
+	local kept = {}
+	for _, id in ipairs(spec.allocExtendedNodes or {}) do
+		if spec.allocNodes[id] then kept[#kept + 1] = id end
+	end
+	spec.allocExtendedNodes = kept
+	spec:AddUndoState()
+	recalc()
+	return dkjson.encode({ improved = true, new = true, mastery = best.c.node.dn, now = best.c.effect.sd[1],
+		removed = best.r.names, removedNode = best.r.node.dn, pobPct = (best.s / s0 - 1) * 100, dps = best.dps, ehp = best.ehp },
+		{ empty_table_as_array = true })
+end
+
+-- Every slot that holds an item which is not unique: what a rare (or magic) replacement could be looked for.
+-- kind: "gear" (armour, jewellery), "weapon", "offhand" (shield, quiver), "jewel", "flask".
+-- For jewels `keep` says how much of the score the jewel carries, so the weakest one can be picked.
+function search.rare_slots()
+	recalc()
+	local tab, out = build.itemsTab, {}
+	local calc, base = build.calcsTab:GetMiscCalculator()
+	local s0 = score(base)
+	local GEAR = { Helmet = true, ["Body Armour"] = true, Gloves = true, Boots = true, Amulet = true,
+		["Ring 1"] = true, ["Ring 2"] = true, Belt = true }
+	for _, slot in ipairs(tab.orderedSlots) do
+		local name = slot.slotName
+		local item = tab.items[slot.selItemId]
+		if item and item.base and item.rarity ~= "UNIQUE" and item.rarity ~= "RELIC"
+			and not name:find("Swap") and not name:find("Abyssal") then
+			local row = { slot = name, type = item.type, base = item.baseName, subType = item.base.subType,
+				rarity = item.rarity, name = item.title or item.name, links = linksIn(name) }
+			if slot.nodeId then
+				if build.spec.allocNodes[slot.nodeId] and not item.clusterJewel and item.type == "Jewel" and s0 > 0 then
+					row.kind = "jewel"
+					local ok, o = pcall(function()
+						return calc({ repSlotName = name, repItem = new("Item"):Item("Rarity: RARE\nNew Item\n" .. item.baseName .. "\n") }, false)
+					end)
+					row.keep = ok and o and score(o) > 0 and s0 / score(o) or 1
+				end
+			elseif name:find("^Flask") then
+				local set = tab.activeItemSet and tab.activeItemSet[name]
+				if item.base.flask and item.base.flask.buff and (slot.active or (set and set.active)) then row.kind = "flask" end
+			elseif name == "Weapon 1" or name == "Weapon 2" then
+				local w = item.weaponData and item.weaponData[1]
+				if item.base.weapon and w then
+					row.kind = "weapon"
+					row.pdps, row.edps, row.dps = w.PhysicalDPS or 0, w.ElementalDPS or 0, w.TotalDPS or 0
+				else
+					row.kind = "offhand"
+				end
+			elseif GEAR[name] then
+				row.kind = "gear"
+			end
+			if row.kind then out[#out + 1] = row end
+		end
+	end
+	return dkjson.encode({ slots = out }, { empty_table_as_array = true })
+end

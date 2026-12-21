@@ -240,9 +240,12 @@ def api(fn: str, args: list) -> object:
             import recommend
             m = recommend.mastery_round(e, w)
             if m.get("improved"):
-                names = e.call("easy_names", [m["mastery"], m["was"], m["now"]])
-                r = {"improved": True, "mastery": names.get(m["mastery"], m["mastery"]), "removed": [names.get(m["was"], m["was"])],
-                     "added": [names.get(m["now"], m["now"])], "points": 0, "pobPct": m["pobPct"], "dps": m["dps"], "ehp": m["ehp"]}
+                # "new": a mastery the tree did not have, paid for with its least useful point
+                gone = (m.get("removed") or [m["removedNode"]]) if m.get("new") else [m["was"]]
+                names = e.call("easy_names", [m["mastery"], m["now"]] + gone)
+                r = {"improved": True, "mastery": names.get(m["mastery"], m["mastery"]), "newMastery": bool(m.get("new")),
+                     "removed": [names.get(x, x) for x in gone], "added": [names.get(m["now"], m["now"])],
+                     "points": 1 if m.get("new") else 0, "pobPct": m["pobPct"], "dps": m["dps"], "ehp": m["ehp"]}
         r["model"] = a is not None
         return r
     if fn == "suggest":   # other unique items and support gems, with the price asked now (자체AI/추천)
@@ -251,7 +254,8 @@ def api(fn: str, args: list) -> object:
         sys.path.insert(0, str(OWN_AI / "추천"))
         import recommend
         budget = float(args[1]) if len(args) > 1 and args[1] not in (None, "") else None
-        r = recommend.suggest(e, GOALS.get(args[0], GOALS["balance"]), budget, unit=args[2] if len(args) > 2 else "chaos")
+        r = recommend.suggest(e, GOALS.get(args[0], GOALS["balance"]), budget, unit=args[2] if len(args) > 2 else "chaos",
+                              parts=args[3] if len(args) > 3 else None)
         if r.get("error") and not r.get("options"):
             raise RuntimeError("점수를 낼 수 없습니다. 주 스킬과 장비가 있는지 확인하세요." if r["error"] == "nothing to score" else r["error"])
         names = {x for o in r.get("options", []) for x in (o["name"], o.get("was"), o.get("slot")) if x}

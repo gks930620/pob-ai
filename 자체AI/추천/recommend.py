@@ -12,6 +12,8 @@ Prices are not learned and not stored: they change by the hour. The order of wor
   3. rare items: for every slot with a rare, Path of Building says how much each common modifier is
      worth to this build; the two or three that matter most become "at least" conditions of a search.
      The listings found are rebuilt in PoB and calculated: only a listing that really is better is shown.
+     Attack weapons are searched by their own damage (more than the weapon worn), the weakest rare jewel
+     and the utility flasks that are switched on by their modifiers.
   4. with a budget, what costs more is marked and moved to the end.
   5. a set to buy together is built step by step (search.bundle), because two changes together are not
      the sum of each alone.
@@ -19,7 +21,8 @@ Nothing is changed in the build; search.apply_item / apply_text / apply_gem do t
 
 The trade site refuses weighted searches from visitors who are not logged in ("query too complex"),
 so the search uses least values and a highest price, which it accepts. trade.py keeps to the limits
-the site announces; a whole run is about 25 requests and takes one to two minutes.
+the site announces; a whole run is up to about 20 searches and takes two to six minutes, fewer when the
+caller names the parts it wants (suggest(parts=...)).
 """
 from __future__ import annotations
 
@@ -61,6 +64,102 @@ RARE_SLOTS = {
     "Ring 2": ("accessory.ring", COMMON + [WED, ASPD, CSPD]),
     "Belt": ("accessory.belt", COMMON + [WED]),
 }
+
+
+def T(line: str, amount: float, decent: float) -> tuple:
+    """A test modifier whose trade filter and Korean wording are looked up from the site's own list."""
+    return (line, amount, None, decent, None)
+
+
+# Weapons. An attack build lives on the weapon's own damage, which the site can search and sort by
+# (physical DPS, elemental DPS); a caster's weapon is a carrier of modifiers like any other item.
+W_PHYS = ("Adds 40 to 80 Physical Damage", 1, "weapon:pdps", 1, "물리 DPS")
+W_ELE = ("Adds 40 to 80 Fire Damage", 1, "weapon:edps", 1, "원소 DPS")
+WEAPON_TESTS = [W_PHYS, W_ELE, SPELL, CSPD, CMULT,
+                ("80% increased Fire Damage", 80, "pseudo.pseudo_increased_fire_damage", 50, None),
+                ("80% increased Cold Damage", 80, "pseudo.pseudo_increased_cold_damage", 50, None),
+                ("80% increased Lightning Damage", 80, "pseudo.pseudo_increased_lightning_damage", 50, None),
+                T("60% increased Chaos Damage", 60, 40), T("+30% to Damage over Time Multiplier", 30, 20),
+                T("+1 to Level of all Spell Skill Gems", 1, 1), T("+1 to Level of all Fire Spell Skill Gems", 1, 1),
+                T("+1 to Level of all Cold Spell Skill Gems", 1, 1), T("+1 to Level of all Lightning Spell Skill Gems", 1, 1),
+                T("+1 to Level of all Physical Spell Skill Gems", 1, 1), T("+1 to Level of all Chaos Spell Skill Gems", 1, 1),
+                T("Minions deal 60% increased Damage", 60, 40), T("+1 to Level of all Minion Skill Gems", 1, 1)]
+# PoB's name of the weapon kind -> the site's category (when damage is wanted, when modifiers are wanted)
+WEAPON_KINDS = {"Bow": "weapon.bow", "Claw": "weapon.claw", "Wand": "weapon.wand", "Sceptre": "weapon.sceptre",
+                "Dagger": ("weapon.dagger", "weapon.runedagger"), "Staff": ("weapon.warstaff", "weapon.staff"),
+                "One Handed Axe": "weapon.oneaxe", "One Handed Mace": "weapon.onemace", "One Handed Sword": "weapon.onesword",
+                "Two Handed Axe": "weapon.twoaxe", "Two Handed Mace": "weapon.twomace", "Two Handed Sword": "weapon.twosword"}
+WEAPON_PROP = {"pdps": "물리 DPS", "edps": "원소 DPS", "dps": "DPS"}
+OFFHAND = {"Shield": ("armour.shield", COMMON + [SUPP, SPELL]), "Quiver": ("armour.quiver", COMMON + [WED, CMULT, CCHANCE, ASPD])}
+JEWEL_TESTS = [T("7% increased maximum Life", 7, 5), T("8% increased maximum Energy Shield", 8, 6),
+               T("+15% to Global Critical Strike Multiplier", 15, 12), T("+15% to Critical Strike Multiplier for Spell Damage", 15, 12),
+               T("+15% to Critical Strike Multiplier with Elemental Skills", 15, 12), T("12% increased Global Critical Strike Chance", 12, 10),
+               T("5% increased Attack Speed", 5, 4), T("4% increased Cast Speed", 4, 3), T("12% increased Damage", 12, 10),
+               ("12% increased Spell Damage", 12, "explicit.stat_2974417149", 10, None), T("16% increased Physical Damage", 16, 14),
+               ("16% increased Fire Damage", 16, "explicit.stat_3962278098", 14, None), ("16% increased Cold Damage", 16, "explicit.stat_3291658075", 14, None),
+               ("16% increased Lightning Damage", 16, "explicit.stat_2231156303", 14, None), T("16% increased Chaos Damage", 16, 14),
+               T("16% increased Damage over Time", 16, 14), T("Minions deal 16% increased Damage", 16, 14),
+               T("12% increased Area Damage", 12, 10), T("12% increased Projectile Damage", 12, 10),
+               T("+10% to all Elemental Resistances", 10, 8), T("+13% to Chaos Resistance", 13, 9)]
+ABYSS_TESTS = [T("+40 to maximum Life", 40, 30), T("+35 to maximum Energy Shield", 35, 25), T("+13% to Chaos Resistance", 13, 9)]
+# Flask suffixes that the trade site really has listings for (checked 2026-12-21; attack and cast speed
+# "during Effect" have a filter but not one listing)
+FLASK_TESTS = [T("60% increased Critical Strike Chance during Effect", 60, 45), T("60% increased Armour during Effect", 60, 50),
+               T("60% increased Evasion Rating during Effect", 60, 50), T("60% reduced Effect of Curses on you during Effect", 60, 50)]
+PARTS = ("unique", "gear", "weapon", "jewel", "flask")   # what a run can look for; "unique" is unique items and support gems
+_filters: dict[str, str | None] = {}
+
+
+def resolve(test: tuple, realm: str) -> dict | None:
+    """A test with its trade filter and the words for the screen; None when the site has no such filter."""
+    import trade
+    line, amount, stat, decent, label = test
+    if stat is None:
+        if line not in _filters:
+            q = trade.NUM.sub("#", line).replace("+#", "#").lower()
+            hits = [h for h in trade.find_stats(line, 8) if h["kind"] == "explicit" and h["text"].replace("+#", "#").lower() == q]
+            _filters[line] = hits[0]["id"] if hits else None
+        stat = _filters[line]
+        if stat is None:
+            return None
+    if label is None and not stat.startswith("weapon:"):
+        words = trade.local_stat(realm, stat)
+        show = words.replace("#", f"{decent:g}") + " 이상" if words and "#" in words else f"{line} ({decent:g} 이상)"
+    else:
+        show = f"{label} {decent:g} 이상"
+    return {"line": line, "amount": amount, "stat": stat, "min": decent, "label": label or show, "show": show}
+
+
+def rare_plan(engine, parts) -> list[dict]:
+    """The slots to look for a rare (or magic) replacement in: each with the site's category and the modifiers to weigh."""
+    slots = json.loads(engine.run("return search.rare_slots()"))["slots"]
+    plan, jewels, flask = [], [], 0
+    for row in slots:
+        kind = row["kind"]
+        if kind == "flask":
+            flask += 1
+            row.update(tests=FLASK_TESTS, category=None, sameBase=True, most=1, slotLabel=f"플라스크 {row['slot'][-1]}", tag="마법")
+        elif kind == "gear" and row["slot"] in RARE_SLOTS:
+            row["category"], row["tests"] = RARE_SLOTS[row["slot"]]
+        elif kind == "weapon" and row["type"] in WEAPON_KINDS:
+            row.update(category=WEAPON_KINDS[row["type"]], tests=WEAPON_TESTS)
+        elif kind == "offhand" and row["type"] in OFFHAND:
+            row["category"], row["tests"] = OFFHAND[row["type"]]
+            kind = row["kind"] = "weapon"   # asked for together with the weapons
+        elif kind == "jewel":
+            abyss = row.get("subType") == "Abyss"
+            row.update(category="jewel.abyss" if abyss else "jewel.base", tests=ABYSS_TESTS if abyss else JEWEL_TESTS, most=2, slotLabel="주얼")
+            jewels.append(row)
+            continue
+        else:
+            continue
+        if kind in parts:
+            plan.append(row)
+    if jewels and "jewel" in parts:
+        # rare jewels are much alike and there can be eight of them: look for a better one than the weakest
+        plan.append(min(jewels, key=lambda r: r.get("keep") or 1))
+    order = {"gear": 0, "weapon": 1, "jewel": 2, "flask": 3}
+    return sorted(plan, key=lambda r: order[r["kind"]])
 
 
 def usage() -> dict:
@@ -106,9 +205,15 @@ def liked_masteries(asc: str) -> dict[str, float] | None:
 
 
 def mastery_round(engine, weights=(1.0, 1.0)) -> dict:
-    """Switch one allocated mastery to an effect that scores higher, if there is one. Costs no points."""
+    """Switch one allocated mastery to an effect that scores higher, if there is one (costs no points); else take a
+    mastery the tree does not have, for its least useful single point ("new": True, "removedNode")."""
     asc = json.loads(engine.run("return search.describe(1)"))["ascendancy"]
-    return json.loads(engine.run(f"return search.mastery_round({weights[0]}, {weights[1]}, {lua(liked_masteries(asc))})"))
+    liked = lua(liked_masteries(asc))
+    r = json.loads(engine.run(f"return search.mastery_round({weights[0]}, {weights[1]}, {liked})"))
+    if not r.get("improved") and not r.get("error") and engine.run("return tostring(search.mastery_add ~= nil)") == "true":
+        # none of the masteries it has can be bettered: is one it does not have worth a point?
+        r = json.loads(engine.run(f"return search.mastery_add({weights[0]}, {weights[1]}, {liked})"))
+    return r
 
 
 def lua(value) -> str:
@@ -119,11 +224,14 @@ def text(value: str) -> str:
     return json.dumps(value)
 
 
-def candidates(engine, weights=(1.0, 1.0), top: int = 6) -> dict:
+def candidates(engine, weights=(1.0, 1.0), top: int = 6, uniques: bool = True) -> dict:
     """Unique items and support gems that would raise the score, best first, with the real numbers. No prices yet."""
     d = json.loads(engine.run("return search.describe(1)"))
     skill, asc = d["skill"], d["ascendancy"]
     w = f"{weights[0]}, {weights[1]}"
+    known = usage()["skills"].get(skill, {}).get("n", 0)
+    if not uniques:
+        return {"skill": skill, "ascendancy": asc, "peers": known, "dps": d.get("dps"), "ehp": d.get("ehp"), "options": []}
     gear = json.loads(engine.run(f"return search.gear_options({w}, {lua(liked_uniques(skill, asc))}, {top + 4})"))
     if gear.get("error"):
         return {"error": gear["error"]}
@@ -141,7 +249,6 @@ def candidates(engine, weights=(1.0, 1.0), top: int = 6) -> dict:
             o["rolls"] = real.get("rolls") or []
         kept.append(o)
     kept.sort(key=lambda o: -o["pobPct"])
-    known = usage()["skills"].get(skill, {}).get("n", 0)
     return {"skill": skill, "ascendancy": asc, "peers": known, "dps": gear.get("dps"), "ehp": gear.get("ehp"), "options": kept[:top]}
 
 
@@ -211,34 +318,62 @@ def item_text(item: dict, realm: str) -> str | None:
     return "\n".join(out + implicit + lines)
 
 
-def rare_for(engine, slot: str, weights, budget: float | None, rate: float | None, realm: str = "kakao") -> dict | None:
-    """The best rare for this slot the trade site has under the budget, or {"note": why none}. Two requests."""
+def rare_for(engine, row: dict, weights, budget: float | None, rate: float | None, realm: str = "kakao") -> dict | None:
+    """The best replacement for this slot the trade site has under the budget, or {"note": why none}. Two requests.
+    row: one entry of rare_plan()."""
+    import math
     import trade
-    category, tests = RARE_SLOTS[slot]
+    slot = row["slot"]
+    tests = [t for t in (resolve(t, realm) for t in row["tests"]) if t]
     w = f"{weights[0]}, {weights[1]}"
-    r = json.loads(engine.run(f"return search.rare_weights({w}, {text(slot)}, {lua([{'line': t[0], 'amount': t[1]} for t in tests])})"))
+    r = json.loads(engine.run(f"return search.rare_weights({w}, {text(slot)}, {lua([{'line': t['line'], 'amount': t['amount']} for t in tests])})"))
     if r.get("error") or r.get("rarity") == "UNIQUE":
         return None
     # what a decent roll of each modifier would add to the score; ask for the two or three that add most
-    worth = sorted(((r["weights"][i] * t[3], t) for i, t in enumerate(tests)), key=lambda x: -x[0])
+    worth = sorted(((r["weights"][i] * t["min"], t) for i, t in enumerate(tests)), key=lambda x: -x[0])
     if not worth or worth[0][0] <= 0:
         return None
-    need = [t for v, t in worth[:3] if v >= 0.25 * worth[0][0] and v > 0]
-    query = {"status": {"option": "any"},
-             "stats": [{"type": "and", "filters": [{"id": t[2], "value": {"min": t[3]}} for t in need]}],
-             "filters": {"type_filters": {"filters": {"category": {"option": category}, "rarity": {"option": "nonunique"}}}}}
+    category = row.get("category")
+    filters = {"type_filters": {"filters": {"rarity": {"option": "nonunique"}}}}
+    query = {"status": {"option": "any"}, "filters": filters}
+    if worth[0][1]["stat"].startswith("weapon:"):
+        # an attack weapon: more damage of the kind the build uses than the weapon it has now
+        own = {t["stat"]: v for v, t in worth if t["stat"].startswith("weapon:")}
+        phys, ele = own.get("weapon:pdps", 0), own.get("weapon:edps", 0)
+        prop = "pdps" if phys >= 2 * ele else "edps" if ele >= 2 * phys else "dps"
+        least = math.ceil((row.get(prop) or 0) * 1.05) or 1
+        filters["weapon_filters"] = {"filters": {prop: {"min": least}}}
+        wanted = [{"label": WEAPON_PROP[prop], "min": least, "show": f"{WEAPON_PROP[prop]} {least} 이상 (지금 무기 {round(row.get(prop) or 0)})"}]
+        order = {prop: "desc"}
+        if isinstance(category, tuple):
+            category = category[0]
+    else:
+        ranked = [(v, t) for v, t in worth if not t["stat"].startswith("weapon:")]
+        # a jewel has room for four modifiers and a flask for two: fewer conditions there, or nothing is found
+        need = [t for v, t in ranked[:row.get("most", 3)] if v >= 0.25 * ranked[0][0] and v > 0]
+        query["stats"] = [{"type": "and", "filters": [{"id": t["stat"], "value": {"min": t["min"]}} for t in need]}]
+        wanted = [{"label": t["label"], "min": t["min"], "show": t["show"]} for t in need]
+        order = {"stat." + need[0]["stat"]: "desc"}
+        if isinstance(category, tuple):
+            category = category[1]
+    if category:
+        filters["type_filters"]["filters"]["category"] = {"option": category}
+    if row.get("sameBase"):   # a flask stays the flask it is: only its modifiers are looked for
+        local = trade.local_type(realm, row["base"])
+        if not local:
+            return None
+        query["type"] = local
     if budget is not None:
-        query["filters"]["trade_filters"] = {"filters": {"price": {"max": max(1, round(budget))}}}
+        filters["trade_filters"] = {"filters": {"price": {"max": max(1, round(budget))}}}
     if (r.get("links") or 0) >= 6:
-        query["filters"]["socket_filters"] = {"filters": {"links": {"min": 6}}}
-    # with a budget: the most of the modifier that matters most that the money buys; without: the cheapest that qualifies
-    sort = {"stat." + need[0][2]: "desc"} if budget is not None else {"price": "asc"}
-    found = trade.search(query, sort, realm=realm, limit=5)
-    wanted = [{"label": t[4], "min": t[3]} for t in need]
+        filters["socket_filters"] = {"filters": {"links": {"min": 6}}}
+    # with a budget: the most of what matters most that the money buys; without: the cheapest that qualifies
+    found = trade.search(query, order if budget is not None else {"price": "asc"}, realm=realm, limit=5)
     best, tried = None, []
-    for row in found["rows"]:
-        cost = in_chaos([row], rate)
-        made = item_text(row["item"], realm)
+    shown = {k: row[k] for k in ("slotLabel", "tag") if row.get(k)}
+    for listing in found["rows"]:
+        cost = in_chaos([listing], rate)
+        made = item_text(listing["item"], realm)
         if not cost or not made or (budget is not None and cost[0] > budget):
             tried.append("가격이나 옵션을 읽지 못함" if cost else "카오스·디바인이 아닌 값")
             continue
@@ -248,31 +383,36 @@ def rare_for(engine, slot: str, weights, budget: float | None, rate: float | Non
             continue
         tried.append(round(real["pobPct"], 1))
         if not best or real["pobPct"] > best["pobPct"]:
-            it = row["item"]
+            it = listing["item"]
             best = {"kind": "rare", "slot": slot, "name": " ".join(x for x in (it.get("name"), it.get("typeLine")) if x),
                     "was": r.get("name"), "text": made, **{k: real[k] for k in ("pobPct", "dps", "ehp", "dpsPct", "ehpPct")},
                     "mods": [m.get("description") for key in ("implicitMods", "explicitMods", "fracturedMods", "craftedMods")
                              for m in it.get(key) or [] if isinstance(m, dict)],
-                    "need": wanted, "url": found["url"], "links": r.get("links"),
+                    "need": wanted, "url": found["url"], "links": r.get("links"), **shown,
                     "price": {"chaos": round(cost[0], 1), "listed": found["total"], "url": found["url"]}}
     if best and best["pobPct"] >= 0.5:
         return best
-    return {"note": True, "slot": slot, "need": wanted, "listed": found["total"], "url": found["url"], "tried": tried}
+    return {"note": True, "slot": slot, "need": wanted, "listed": found["total"], "url": found["url"], "tried": tried, **shown}
 
 
 def suggest(engine, weights=(1.0, 1.0), budget: float | None = None, say=lambda text: None, realm: str = "kakao",
-            top: int = 5, stop=lambda: False, unit: str = "chaos", rares: bool = True) -> dict:
+            top: int = 5, stop=lambda: False, unit: str = "chaos", parts=None) -> dict:
     """budget: None = no limit; unit: "chaos" or "divine" (turned into chaos at the rate asked now).
+    parts: what to look for, any of PARTS; None = everything. Fewer parts, fewer questions to the trade site.
     say(text): progress for the screen. stop(): True ends the lookups early."""
     import trade
+    parts = set(parts or PARTS) & set(PARTS) or set(PARTS)
     say("후보를 계산하는 중")
-    found = candidates(engine, weights, top)
+    found = candidates(engine, weights, top, uniques="unique" in parts)
     if found.get("error"):
         return found
     w = f"{weights[0]}, {weights[1]}"
     try:
         rate = trade.currency_rate("divine", "chaos", realm=realm).get("rate")
     except trade.TradeError as ex:
+        wait = trade.NUM.search(str(ex)) if "no more questions" in str(ex) else None
+        if wait:
+            return {**found, "error": f"거래소가 잠시 기다리라고 합니다. {wait.group()}초쯤 뒤에 다시 해 주세요.", "priced": False}
         return {**found, "error": f"거래소에 연결하지 못했습니다: {ex}", "priced": False}
     found["rate"] = rate
     if budget is not None and unit == "divine":
@@ -280,7 +420,8 @@ def suggest(engine, weights=(1.0, 1.0), budget: float | None = None, say=lambda 
             return {**found, "error": "디바인 시세를 알 수 없어 예산을 계산하지 못했습니다. 예산을 카오스로 넣어 주세요.", "priced": False}
         budget = budget * rate
     found["budget"], found["rareNotes"] = budget, []
-    slots = [s for s in RARE_SLOTS] if rares else []
+    slots = rare_plan(engine, parts)
+    found["parts"] = sorted(parts)
     total, done, halted = len(found["options"]) + len(slots), 0, False
 
     def limited(ex) -> bool:
@@ -299,14 +440,14 @@ def suggest(engine, weights=(1.0, 1.0), budget: float | None = None, say=lambda 
             if limited(ex):   # the site asked us to slow down: stop asking
                 found["note"] = "거래소가 잠시 기다리라고 해서 일부는 묻지 못했습니다. 몇 분 뒤에 다시 해 주세요."
                 halted = True
-    for slot in slots:
+    for row in slots:
         if halted or stop():
             halted = True
             break
         done += 1
-        say(f"희귀 아이템을 찾는 중: {slot} ({done} / {total})")
+        say(f"거래소에서 더 좋은 매물을 찾는 중 ({done} / {total})")
         try:
-            r = rare_for(engine, slot, weights, budget, rate, realm)
+            r = rare_for(engine, row, weights, budget, rate, realm)
         except trade.TradeError as ex:
             if limited(ex):
                 found["note"] = "거래소가 잠시 기다리라고 해서 일부는 묻지 못했습니다. 몇 분 뒤에 다시 해 주세요."

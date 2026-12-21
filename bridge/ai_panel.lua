@@ -78,6 +78,15 @@ controls.budget = new("ButtonControl"):ButtonControl(nil, {
 	function() return "예산: " .. BUDGETS[ai.budget][3] end,
 	function() ai.budget = ai.budget % #BUDGETS + 1 end)
 controls.budget.enabled = function() return not ai.busy end
+-- What a suggestion run looks for. Every part costs questions to the trade site, so fewer parts answer sooner.
+local PARTS = { { nil, "전부 (4~6분)" }, { "unique", "고유 아이템·보조 젬" }, { "gear", "희귀 방어구·장신구" },
+	{ "weapon", "희귀 무기·보조 장비" }, { "jewel,flask", "주얼·플라스크" } }
+ai.parts = 1
+controls.parts = new("ButtonControl"):ButtonControl(nil, {
+	function() local x = panelRect() return x + PAD end, 140, 336, 26 },
+	function() return "찾을 것: " .. PARTS[ai.parts][2] end,
+	function() ai.parts = ai.parts % #PARTS + 1 end)
+controls.parts.enabled = function() return not ai.busy end
 controls.stop = new("ButtonControl"):ButtonControl(nil, {
 	function() local x = panelRect() return x + PAD + 156 end, 76, 80, 26 }, "멈추기", function()
 	ai.stop = true
@@ -232,13 +241,14 @@ end
 
 local INTRO = "지금 열려 있는 빌드의 패시브 트리를 다듬습니다.\n\n"
 	.. "덜 중요한 노드를 빼고, 그 포인트를 PoB 점수(피해 x 생존력)가 가장 많이 오르는 곳에 다시 찍어 봅니다. "
-	.. "그다음 찍혀 있는 마스터리의 효과도 더 좋은 것이 있으면 바꿉니다. "
+	.. "그다음 마스터리도 봅니다: 찍혀 있는 것의 효과를 더 좋은 것으로 바꾸고, 가치가 있으면 새 마스터리를 찍습니다. "
 	.. "점수가 오를 때만 바꾸고, 장비·젬·포인트 수는 그대로 둡니다.\n\n"
 	.. "목표를 고르고 [트리 다듬기 시작]을 누르세요. 한 단계마다 몇 초씩 화면이 멈춥니다.\n"
 	.. "바뀐 트리가 마음에 안 들면 트리 탭에서 Ctrl+Z로 한 단계씩 되돌립니다.\n\n"
 	.. "[장비·젬 추천]은 이 스킬의 상위 유저들이 쓰는 고유 아이템과 보조 젬을 넣어 보고, 점수가 오르는 것을 "
-	.. "지금 한국 거래소 가격과 함께 알려 줍니다. 희귀 아이템도 찾아보고, 같이 사면 좋은 묶음도 알려 줍니다. "
-	.. "거래소가 허용하는 속도에 맞춰 묻기 때문에 2~4분 걸립니다. 빌드는 바꾸지 않습니다. "
+	.. "지금 한국 거래소 가격과 함께 알려 줍니다. 희귀 아이템(방어구, 장신구, 무기, 주얼)과 플라스크도 찾아보고, 같이 사면 좋은 묶음도 알려 줍니다. "
+	.. "[찾을 것]에서 한 가지만 고르면 더 빨리 끝납니다. "
+	.. "거래소가 허용하는 속도에 맞춰 묻기 때문에 전부 찾으면 4~6분 걸립니다. 빌드는 바꾸지 않습니다. "
 	.. "옆의 예산 버튼을 누르면 예산이 바뀝니다."
 
 function panel.draw()
@@ -257,11 +267,11 @@ function panel.draw()
 	SetDrawColor(0.35, 0.35, 0.35)
 	DrawImage(nil, x, y, 2, h)
 	DrawImage(nil, x, 34, w, 1)
-	DrawImage(nil, x, 142, w, 1)
+	DrawImage(nil, x, 174, w, 1)
 	SetDrawColor(1, 1, 1)
 	DrawString(x + PAD, 9, "LEFT", 18, "VAR BOLD", "^xD9A066자체 AI")
 
-	local top, bottom = 150, h - 12
+	local top, bottom = 182, h - 12
 	local maxW = w - PAD * 2 - 4
 	local all = {}
 	if #ai.messages == 0 and not ai.busy then
@@ -298,7 +308,7 @@ function panel.api.ai_poll()
 	local goal = ai.request
 	ai.request = nil
 	local b = BUDGETS[ai.budget]
-	return { request = goal, kind = ai.kind or "tree", budget = b[1], unit = b[2],
+	return { request = goal, kind = ai.kind or "tree", budget = b[1], unit = b[2], parts = PARTS[ai.parts][1],
 		stop = ai.stop, open = ai.open, busy = ai.busy }
 end
 
@@ -377,9 +387,10 @@ function panel.api.ai_names(list)
 end
 
 -- Open/close the panel and optionally start (used for testing). kind: "tree" (default) or "suggest"
-function panel.api.ai_open(open, goal, kind, budget)
+function panel.api.ai_open(open, goal, kind, budget, parts)
 	ai.open = open ~= false
 	if budget then ai.budget = budget end
+	if parts then ai.parts = parts end
 	if goal then
 		ai.kind = kind or "tree"
 		ai.goal, ai.request, ai.stop = goal, goal, false

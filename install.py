@@ -139,6 +139,13 @@ def main() -> None:
         update_app()
         update_pob()
     self_test()
+    try:   # versions up to 1.0.1 registered this folder with Claude; the program no longer uses it
+        sys.path.insert(0, str(ROOT / "bridge"))
+        import app_update
+        for name in app_update.forget_claude():
+            print(f"[ok] Removed the registration an older version made with {name}")
+    except Exception as ex:
+        print(f"[--] Could not check for an old registration with Claude: {ex}")
     if "--no-shortcut" not in args and "--no-register" not in args:
         create_shortcut()
     print("\nDone. Double-click 'Path of Building (AI)' on the desktop to start.")

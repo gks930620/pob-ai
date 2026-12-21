@@ -100,6 +100,54 @@ def latest(timeout: int = 30) -> dict:
     return new
 
 
+def forget_claude(root: Path = ROOT, home: Path | None = None, env=None, run=None, which=shutil.which) -> list[str]:
+    """Versions up to 1.0.1 registered this folder's bridge/server.py with Claude Code and, when asked, with the
+    Claude Desktop app. The program no longer uses Claude, so that registration is taken out again.
+    Only an entry named "pob" that points into this folder is removed; anything else is left as it is.
+    Returns what was removed ("Claude Code", "Claude Desktop")."""
+    import os
+    import subprocess
+    if (root / ".git").exists():
+        return []   # a developer checkout keeps whatever its owner registered
+    env = os.environ if env is None else env
+    home = home or Path.home()
+    ours = str(root / "bridge" / "server.py").replace("\\", "/").lower()
+
+    def is_ours(entry) -> bool:
+        return isinstance(entry, dict) and any(isinstance(x, str) and x.replace("\\", "/").lower() == ours for x in entry.get("args") or [])
+
+    def read(path: Path) -> dict:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8") or "{}")
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    removed = []
+    # Claude Code keeps its settings itself: ask its own command to remove the entry
+    if is_ours((read(home / ".claude.json").get("mcpServers") or {}).get("pob")):
+        claude = which("claude")
+        if claude:
+            r = (run or subprocess.run)([claude, "mcp", "remove", "--scope", "user", "pob"], capture_output=True, timeout=60)
+            if getattr(r, "returncode", 1) == 0:
+                removed.append("Claude Code")
+    # Claude Desktop: a settings file (the classic installer and the Microsoft Store version keep it in different places)
+    folders = [Path(env.get("APPDATA", "")) / "Claude"] if env.get("APPDATA") else []
+    packages = Path(env.get("LOCALAPPDATA", "")) / "Packages" if env.get("LOCALAPPDATA") else None
+    if packages and packages.is_dir():
+        folders += [f / "LocalCache" / "Roaming" / "Claude" for f in sorted(packages.glob("Claude_*"))]
+    for folder in folders:
+        cfg = folder / "claude_desktop_config.json"
+        data = read(cfg)
+        servers = data.get("mcpServers")
+        if isinstance(servers, dict) and is_ours(servers.get("pob")):
+            shutil.copy2(cfg, cfg.with_suffix(".json.bak"))
+            del servers["pob"]
+            cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            removed.append("Claude Desktop")
+    return removed
+
+
 def update(new: dict, progress=None) -> dict:
     """Bring our files to release `new` (from latest()). Downloads everything first, so a
     failed download leaves the working copy as it was. Returns counts."""
@@ -138,4 +186,8 @@ def update(new: dict, progress=None) -> dict:
     shutil.rmtree(staging, ignore_errors=True)
     if progress:
         progress(len(changed), len(changed), "")
+    try:
+        forget_claude()   # what versions up to 1.0.1 registered with Claude
+    except Exception:
+        pass              # never a reason for an update to fail
     return {"version": new["version"], "files": len(changed), "removed": len(removed)}

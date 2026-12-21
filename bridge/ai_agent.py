@@ -142,7 +142,7 @@ class Agent:
             if (OWN / "추천" / "recommend.py").exists() and g.run("return tostring(search.mastery_round ~= nil)") == "true":
                 sys.path.insert(0, str(OWN / "추천"))
                 import recommend
-                for _ in range(5):
+                for _ in range(8):
                     if g.call("ai_poll").get("stop"):
                         break
                     self.status(g, True, f"마스터리를 살펴보는 중 (바뀐 곳 {changes}개)")
@@ -152,10 +152,15 @@ class Agent:
                     g.run("build.buildFlag = true")
                     changes += 1
                     last = m
-                    names = g.call("ai_names", [m["mastery"], m["was"], m["now"]])
+                    gone = (m.get("removed") or []) + ([m["removedNode"]] if m.get("new") and not m.get("removed") else [])
+                    names = g.call("ai_names", [m["mastery"], m.get("was") or "", m["now"]] + gone)
                     ko = lambda n: names.get(n, n) if isinstance(names, dict) else n
-                    self.say(g, "step", f"{changes}. 마스터리 {ko(m['mastery'])}\n   전: {ko(m['was'])}\n   후: {ko(m['now'])}\n"
-                                        f"   점수 +{m['pobPct']:.1f}%  (피해 {big(m['dps'])}, 실질 생명력 {big(m['ehp'])})")
+                    if m.get("new"):   # a mastery the tree did not have, paid for with its least useful point
+                        self.say(g, "step", f"{changes}. 새 마스터리 {ko(m['mastery'])}\n   뺌: {', '.join(ko(x) for x in gone)}\n   찍음: {ko(m['now'])}\n"
+                                            f"   점수 +{m['pobPct']:.1f}%  (피해 {big(m['dps'])}, 실질 생명력 {big(m['ehp'])})")
+                    else:
+                        self.say(g, "step", f"{changes}. 마스터리 {ko(m['mastery'])}\n   전: {ko(m['was'])}\n   후: {ko(m['now'])}\n"
+                                            f"   점수 +{m['pobPct']:.1f}%  (피해 {big(m['dps'])}, 실질 생명력 {big(m['ehp'])})")
             if changes:
                 self.say(g, "result", f"{changes}곳을 바꿨습니다. 지금 피해 {big(last['dps'])}, 실질 생명력 {big(last['ehp'])}.\n"
                                       "마음에 안 들면 트리 탭에서 Ctrl+Z로 한 단계씩 되돌리세요. 저장은 직접 하셔야 남습니다.")
@@ -165,7 +170,7 @@ class Agent:
         finally:
             self.status(g, False)
 
-    def suggest(self, g: GuiEngine, goal: str, budget, unit) -> None:
+    def suggest(self, g: GuiEngine, goal: str, budget, unit, parts=None) -> None:
         """Other unique items and support gems that raise the score, with the price asked on the trade site now."""
         try:
             if not SEARCH.exists() or not (OWN / "추천" / "recommend.py").exists():
@@ -175,13 +180,14 @@ class Agent:
             if r.get("error"):
                 self.say(g, "error", r["error"])
                 return
-            if g.run("return tostring(search.bundle ~= nil)") != "true":
+            if g.run("return tostring(search.rare_slots ~= nil)") != "true":
                 self.say(g, "error", "PoB를 닫고 다시 실행해 주세요 (새 추천 기능을 읽어야 합니다).")
                 return
             sys.path.insert(0, str(OWN / "추천"))
             import recommend
             self.status(g, True, "후보를 계산하는 중")
             r = recommend.suggest(g, GOALS.get(goal, GOALS["balance"]), budget, unit=unit or "chaos",
+                                  parts=parts.split(",") if parts else None,
                                   say=lambda text: self.status(g, True, text),
                                   stop=lambda: bool(g.call("ai_poll").get("stop")))
             options = r.get("options") or []
@@ -196,8 +202,9 @@ class Agent:
             ko = lambda n: names.get(n, n) if isinstance(names, dict) else n
             rate = r.get("rate")
             cost = lambda c: f"{c / rate:.1f} 디바인 ({c:.0f} 카오스)" if rate and c >= rate else f"{c:g} 카오스"
+            where = lambda o: o.get("slotLabel") or ko(o["slot"])
             title = lambda o: (f"보조 젬: {ko(o['was'])} → {ko(o['name'])}" if o["kind"] == "gem" else
-                               f"{ko(o['slot'])}{' (희귀)' if o['kind'] == 'rare' else ''}: {ko(o['was']) if o.get('was') else '(빈 칸)'} → {ko(o['name'])}")
+                               f"{where(o)}{' (' + o.get('tag', '희귀') + ')' if o['kind'] == 'rare' else ''}: {ko(o['was']) if o.get('was') else '(빈 칸)'} → {ko(o['name'])}")
             head = f"목표: {GOAL_NAME.get(goal, goal)}"
             if budget is not None:
                 head += f" · 예산 {budget:g} {'디바인' if unit == 'divine' else '카오스'}"
@@ -240,10 +247,10 @@ class Agent:
                         text += "\n   가격은 이 수치 이상인 매물 기준"
                 if o["kind"] == "rare":
                     text += "\n   매물 옵션: " + " · ".join(o["mods"])
-                    text += "\n   찾은 조건: " + ", ".join(f"{x['label']} {x['min']} 이상" for x in o["need"])
+                    text += "\n   찾은 조건: " + ", ".join(x["show"] for x in o["need"])
                 self.say(g, "step" if o.get("affordable") is not False else "info", text)
             for note in r.get("rareNotes") or []:
-                self.say(g, "info", f"{ko(note['slot'])} (희귀): " + ", ".join(f"{x['label']} {x['min']} 이상" for x in note["need"])
+                self.say(g, "info", f"{where(note)} ({note.get('tag', '희귀')}): " + ", ".join(x["show"] for x in note["need"])
                          + f" 조건으로 {note['listed']}개를 찾아 {len(note['tried'])}개를 계산했지만, 지금 것보다 좋은 매물이 없었습니다.")
             if not options:
                 self.say(g, "info", "점수가 오르는 후보를 찾지 못했습니다. 지금 장비와 젬이 이미 좋습니다.")
@@ -278,7 +285,7 @@ class Agent:
             except LuaError:
                 continue
             if r.get("request") and r.get("kind") == "suggest":
-                self.suggest(g, r["request"], r.get("budget"), r.get("unit"))
+                self.suggest(g, r["request"], r.get("budget"), r.get("unit"), r.get("parts"))
             elif r.get("request"):
                 self.improve(g, r["request"])
         log("PoB closed; own-AI agent exiting")

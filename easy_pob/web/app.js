@@ -515,7 +515,8 @@ async function openAi() {
         if (!r.improved) { line.textContent = `${n}번째: 더 나은 바꿈을 찾지 못해 멈췄습니다.`; break; }
         changed++;
         line.className = "";
-        line.textContent = r.mastery ? `${n}번째: 마스터리 ${r.mastery} · ${r.removed.join(", ")} → ${r.added.join(", ")}`
+        line.textContent = r.newMastery ? `${n}번째: 새 마스터리 ${r.mastery} · ${r.removed.join(", ")} 빼고 → ${r.added.join(", ")}`
+          : r.mastery ? `${n}번째: 마스터리 ${r.mastery} · ${r.removed.join(", ")} → ${r.added.join(", ")}`
           : `${n}번째: ${r.removed.join(", ") || "일반 노드"} (${r.points}포인트) 빼고 → ${r.added.join(", ")}`;
         line.append(el("span", "up", `  점수 +${(r.pobPct ?? r.gainPct).toFixed(1)}%`));
       }
@@ -535,7 +536,16 @@ async function openSuggest() {
   head.append(el("b", null, "자체 AI · 장비·젬 추천"), el("span", "grow"), close);
   const body = el("div", "mbody");
   body.append(el("p", null, "이 스킬을 쓰는 상위 유저들이 많이 쓰는 고유 아이템과 보조 젬을 하나씩 넣어 보고, PoB 점수가 오르는 것만 추립니다. 가격은 저장해 둔 값이 아니라 지금 한국 거래소에 물어본 값입니다."),
-    el("p", "dim", "고유 아이템은 어느 수치 이상을 사야 하는지, 희귀 아이템은 어떤 옵션 조건으로 찾았는지도 알려 줍니다. 거래소가 허용하는 속도에 맞춰 묻기 때문에 2~4분 걸립니다. 바꾸기를 눌러야 빌드가 바뀝니다."));
+    el("p", "dim", "고유 아이템은 어느 수치 이상을 사야 하는지, 희귀 아이템은 어떤 옵션 조건으로 찾았는지도 알려 줍니다. 거래소가 허용하는 속도에 맞춰 묻기 때문에 전부 찾으면 4~6분 걸립니다. 찾을 것을 줄이면 더 빨리 끝납니다. 바꾸기를 눌러야 빌드가 바뀝니다."));
+  // what to look for: every part costs questions to the trade site
+  const PARTS = [["unique", "고유 아이템·보조 젬"], ["gear", "희귀 방어구·장신구"], ["weapon", "희귀 무기·보조 장비"], ["jewel", "주얼"], ["flask", "플라스크"]];
+  const partRow = el("div", "row");
+  partRow.append(el("span", "dim", "찾을 것"));
+  const partBox = {};
+  for (const [id, name] of PARTS) {
+    const lab = el("label", "part"); const c = el("input"); c.type = "checkbox"; c.checked = true; partBox[id] = c;
+    lab.append(c, " " + name); partRow.append(lab);
+  }
   const row = el("div", "row");
   const goal = el("select");
   goal.append(new Option("피해와 생존을 고르게", "balance"), new Option("피해 위주", "dps"), new Option("생존 위주", "tank"));
@@ -544,17 +554,19 @@ async function openSuggest() {
   const go = el("button", "primary", "추천 받기");
   row.append(el("span", "dim", "목표"), goal, el("span", "dim", "예산"), money, unit, go);
   const log = el("div", "ailog");
-  body.append(row, log);
+  body.append(row, partRow, log);
   box.append(head, body);
   $("modal").classList.remove("hidden");
   const pct = v => `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
   const cost = (c, rate) => rate && c >= rate ? `${(c / rate).toFixed(1)} 디바인 (${Math.round(c)} 카오스)` : `${c} 카오스`;
   let rate = null;   // chaos per divine, known after the first answer
   go.onclick = async () => {
+    const parts = PARTS.map(p => p[0]).filter(id => partBox[id].checked);
+    if (!parts.length) return toast("찾을 것을 하나 이상 고르세요.");
     go.disabled = true;
-    log.replaceChildren(el("div", "dim", "후보를 계산하고 거래소에 가격을 묻는 중입니다… (2~4분 걸립니다)"));
+    log.replaceChildren(el("div", "dim", `후보를 계산하고 거래소에 가격을 묻는 중입니다… (${parts.length >= 4 ? "4~6분" : parts.length >= 2 ? "2~4분" : "1~2분"} 걸립니다)`));
     try {
-      const r = await call("suggest", [goal.value, money.value === "" ? null : Number(money.value), unit.value], false);
+      const r = await call("suggest", [goal.value, money.value === "" ? null : Number(money.value), unit.value, parts], false);
       rate = r.rate || rate;
       log.replaceChildren();
       const ko = n => (r.names && r.names[n]) || n;
@@ -571,7 +583,7 @@ async function openSuggest() {
         } catch (e) { toast(e.message); }
       };
       const title = o => o.kind === "gem" ? `보조 젬: ${ko(o.was)} → ${ko(o.name)}`
-        : `${ko(o.slot)}${o.kind === "rare" ? " (희귀)" : ""}: ${o.was ? ko(o.was) : "(빈 칸)"} → ${ko(o.name)}`;
+        : `${o.slotLabel || ko(o.slot)}${o.kind === "rare" ? ` (${o.tag || "희귀"})` : ""}: ${o.was ? ko(o.was) : "(빈 칸)"} → ${ko(o.name)}`;
       // a set to buy together comes first: it is what most people want to know
       if (r.bundle) {
         const b = r.bundle, steps = b.steps.map(st => r.options[st.index]);
@@ -613,16 +625,16 @@ async function openSuggest() {
         }
         if (o.kind === "rare") {
           line.append(el("div", "dim", "이 매물의 옵션: " + o.mods.join(" · ")),
-            el("div", "dim", "이렇게 찾았습니다: " + o.need.map(n => `${n.label} ${n.min} 이상`).join(", ") + (r.budget != null ? `, 가격 ${Math.round(r.budget)} 카오스 이하` : "") + ". 이 매물이 팔렸으면 같은 조건의 다른 매물을 보세요."));
+            el("div", "dim", "이렇게 찾았습니다: " + o.need.map(n => n.show).join(", ") + (r.budget != null ? `, 가격 ${Math.round(r.budget)} 카오스 이하` : "") + ". 이 매물이 팔렸으면 같은 조건의 다른 매물을 보세요."));
         }
         log.append(line);
       }
       for (const n of r.rareNotes || []) {
         const line = el("div", "dim");
-        line.textContent = `${ko(n.slot)} (희귀): ${n.need.map(x => `${x.label} ${x.min} 이상`).join(", ")} 조건으로 ${n.listed}개를 찾아 ${n.tried.length}개를 계산했지만, 지금 것보다 좋은 매물이 없었습니다.`;
+        line.textContent = `${n.slotLabel || ko(n.slot)} (${n.tag || "희귀"}): ${n.need.map(x => x.show).join(", ")} 조건으로 ${n.listed}개를 찾아 ${n.tried.length}개를 계산했지만, 지금 것보다 좋은 매물이 없었습니다.`;
         log.append(line);
       }
-      const notes = ["점수는 PoB 계산(피해 × 생존력)입니다. 가격은 싼 매물 다섯 개의 가운데 값(희귀 아이템은 그 매물의 값)이며, 부른 값이라 실제 거래가와 다를 수 있습니다."];
+      const notes = ["점수는 PoB 계산(피해 × 생존력)입니다. 가격은 싼 매물 다섯 개의 가운데 값(희귀 아이템은 그 매물의 값)이며, 부른 값이라 실제 거래가와 다를 수 있습니다. \"거래소에서 보기\"는 브라우저에서 거래소 사이트에 로그인되어 있어야 열립니다."];
       if (r.note) notes.push(r.note);
       if (!r.peers) notes.push("이 스킬을 쓰는 상위 유저 자료가 적어, 같은 전직과 전체 유저가 많이 쓰는 고유 아이템으로 찾았습니다.");
       log.append(el("div", "aisum", notes.join(" ")));

@@ -193,6 +193,31 @@ def english_type(realm: str, local: str) -> str | None:
     return hit[1].get(local)
 
 
+def local_type(realm: str, english: str) -> str | None:
+    """The base type as the realm's site spells it ("Diamond Flask" -> "다이아몬드 플라스크"): searches take that spelling."""
+    realm = _realm(realm)
+    if realm == "global":
+        return english
+    english_type(realm, "")   # fills the table
+    key = f"types_back_{realm}"
+    hit = _memory.get(key)
+    if not hit:
+        hit = (time.time(), {en: local for local, en in _memory[f"types_{realm}"][1].items()})
+        _memory[key] = hit
+    return hit[1].get(english)
+
+
+def local_stat(realm: str, stat_id: str) -> str | None:
+    """The wording of a filter in the realm's language, with # for the numbers ("생명력 최대치 #% 증가")."""
+    realm = _realm(realm)
+    key = f"stat_texts_{realm}"
+    hit = _memory.get(key)
+    if not hit:
+        hit = (time.time(), {e["id"]: e["text"] for g in _data(realm, "stats") for e in g["entries"]})
+        _memory[key] = hit
+    return hit[1].get(stat_id)
+
+
 def stat_text(stat_id: str) -> str | None:
     """The English wording of a trade filter id ("explicit.stat_3299347043" -> "+# to maximum Life")."""
     hit = _memory.get("stat_texts")
@@ -376,17 +401,31 @@ def currency_rate(want: str = "divine", have: str = "chaos", realm: str | None =
     realm = _realm(realm)
     league = league or current_league(realm)
     site = REALMS[realm]
-    body = {"query": {"status": {"option": "online"}, "have": [have], "want": [want]}, "sort": {"have": "asc"}, "engine": "new"}
-    found = _request(f"{site}/api/trade/exchange/{urllib.parse.quote(league)}", body)
-    ratios = []
-    for row in list((found.get("result") or {}).values())[:20]:
-        for offer in (row.get("listing") or {}).get("offers", []):
-            ex, it = offer.get("exchange", {}), offer.get("item", {})
-            if ex.get("amount") and it.get("amount"):
-                ratios.append(ex["amount"] / it["amount"])
+    ratios, status = [], "online"
+    for status in ("online", "any"):   # a small realm at a quiet hour has nobody online selling: then the offers left standing
+        body = {"query": {"status": {"option": status}, "have": [have], "want": [want]}, "sort": {"have": "asc"}, "engine": "new"}
+        found = _request(f"{site}/api/trade/exchange/{urllib.parse.quote(league)}", body)
+        rows = list((found.get("result") or {}).values())
+        recent = []
+        for row in rows[:20] if status == "online" else rows:
+            listing = row.get("listing") or {}
+            for offer in listing.get("offers", []):
+                ex, it = offer.get("exchange", {}), offer.get("item", {})
+                if ex.get("amount") and it.get("amount"):
+                    ratios.append(ex["amount"] / it["amount"])
+                    if (listing.get("indexed") or "")[:10] >= time.strftime("%Y-%m-%d", time.gmtime(time.time() - 3 * 86400)):
+                        recent.append(ratios[-1])
+        if ratios:
+            break
     if not ratios:
-        return {"realm": realm, "league": league, "error": f"no online offers selling {want} for {have}"}
+        return {"realm": realm, "league": league, "error": f"no offers selling {want} for {have}"}
     ratios.sort()
-    return {"realm": realm, "league": league, "want": want, "have": have,
-            "rate": round(statistics.median(ratios[:10]), 2), "offers": len(ratios),
+    if status == "online":
+        rate = statistics.median(ratios[:10])          # people at their PC now: the cheap end is the going rate
+    else:
+        # standing offers go back weeks and the cheap end is bait (1 chaos for a divine): the middle of the
+        # offers of the last three days, or of all of them when there are too few of those
+        rate = statistics.median(recent if len(recent) >= 3 else ratios)
+    return {"realm": realm, "league": league, "want": want, "have": have, "sellers": status,
+            "rate": round(rate, 2), "offers": len(ratios),
             "meaning": f"1 {want} costs about this many {have}"}
