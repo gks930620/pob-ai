@@ -721,7 +721,8 @@ end
 
 function search.gem_options(dpsWeight, ehpWeight, tasteJson, top)
 	W.dps, W.ehp = dpsWeight or 1, ehpWeight or 1
-	if tasteJson then search.gemTaste = dkjson.decode(tasteJson) end
+	-- always set: without a table for this skill, the one of the build looked at before must not be used
+	search.gemTaste = tasteJson and dkjson.decode(tasteJson) or nil
 	top = top or 8
 	local group = build.skillsTab.socketGroupList[build.mainSocketGroup]
 	if not group then return dkjson.encode({ options = {} }, { empty_table_as_array = true }) end
@@ -927,7 +928,7 @@ function search.unique_details(dpsWeight, ehpWeight, slotName, title)
 				out.rolls[#out.rolls + 1] = { line = l.line, ranges = ranges, spread = spread,
 					lowPct = (lo.s / s0 - 1) * 100, highPct = (hi.s / s0 - 1) * 100,
 					-- the roll in the middle, as the game would write it, and the pattern the trade site searches by
-					want = itemLib.applyRange(l.line, lo.s <= hi.s and 0.5 or 0, l.valueScalar or 1),
+					want = itemLib.applyRange(l.line, 0.5, l.valueScalar or 1),
 					best = itemLib.applyRange(l.line, lo.s <= hi.s and 1 or 0, l.valueScalar or 1),
 					higherIsBetter = lo.s <= hi.s,
 					stat = (l.line:gsub("%(%-?[%d%.]+%-%-?[%d%.]+%)", "#"):gsub("%d+%.?%d*", "#")) }

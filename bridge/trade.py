@@ -111,6 +111,8 @@ def _request(url: str, body: dict | None = None) -> object:
         raise TradeError(f"Trade site answered {ex.code}: {message}") from None
     except urllib.error.URLError as ex:
         raise TradeError(f"Could not reach the trade site: {ex.reason}") from None
+    except (OSError, ValueError) as ex:   # a connection cut while reading, or a maintenance page instead of JSON
+        raise TradeError(f"The trade site did not give a usable answer: {str(ex)[:80]}") from None
 
 
 def _data(realm: str, name: str) -> list:
@@ -120,12 +122,21 @@ def _data(realm: str, name: str) -> list:
     if hit and time.time() - hit[0] < DATA_TTL:
         return hit[1]
     path = CACHE_DIR / f"trade_{key}.json"
-    if path.exists() and time.time() - path.stat().st_mtime < DATA_TTL:
-        result = json.loads(path.read_text(encoding="utf-8"))
-    else:
+    result = None
+    try:
+        if time.time() - path.stat().st_mtime < DATA_TTL:
+            result = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass   # no file yet, or one cut short when the program was closed while writing: ask again
+    if result is None:
         result = _request(f"{REALMS[realm]}/api/trade/data/{name}")["result"]
-        CACHE_DIR.mkdir(exist_ok=True)
-        path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        try:   # written whole or not at all; a folder that cannot be written only costs the next start a question
+            CACHE_DIR.mkdir(exist_ok=True)
+            part = path.with_suffix(".part")
+            part.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+            part.replace(path)
+        except OSError:
+            pass
     _memory[key] = (time.time(), result)
     return result
 
@@ -239,6 +250,13 @@ def english_line(mod: dict) -> str | None:
     if not text or "\n" in text:
         return None
     text = text.replace(" (Local)", "")
+    # one filter covers both directions ("#% increased Attribute Requirements" also finds "18% reduced"):
+    # the direction is in the listing's own words
+    said = mod.get("description") or ""
+    for a, b, ko_a, ko_b in (("increased", "reduced", "증가", "감소"), ("more", "less", "증폭", "감폭")):
+        down = (ko_b in said or f" {b} " in f" {said} ") and ko_a not in said and f" {a} " not in f" {said} "
+        if down and f" {a} " in f" {text} " and f" {b} " not in f" {text} ":
+            text = f" {text} ".replace(f" {a} ", f" {b} ", 1).strip()
     if "#" not in text:   # a line without a number to fill in ("1 Added Passive Skill is Feed the Fury")
         return text
     values = [v.lstrip("+") for v in NUM.findall(mod.get("description") or "")]

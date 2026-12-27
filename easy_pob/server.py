@@ -317,9 +317,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def local_only(self) -> bool:
         # pages of other sites must not be able to drive this server
-        host = (self.headers.get("Host") or "").split(":")[0]
+        # (a page served from another port of this PC is another site too: the origin must be this server)
+        full = self.headers.get("Host") or ""
         origin = self.headers.get("Origin")
-        ok = host in ("127.0.0.1", "localhost") and (not origin or origin.split("//")[-1].split(":")[0] in ("127.0.0.1", "localhost"))
+        ok = full.split(":")[0] in ("127.0.0.1", "localhost") and (not origin or origin.split("//")[-1] == full)
         if not ok:
             self.send(403, b"forbidden", "text/plain")
         return ok
@@ -361,6 +362,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"), "application/json")
 
 
+class Server(ThreadingHTTPServer):
+    # on Windows "reuse" would let a second copy open the same port; it must move on to the next one
+    allow_reuse_address = False
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--port", type=int, default=8765)
@@ -369,7 +375,7 @@ def main() -> None:
     server = None
     for port in range(a.port, a.port + 20):
         try:
-            server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+            server = Server(("127.0.0.1", port), Handler)
             break
         except OSError:
             continue

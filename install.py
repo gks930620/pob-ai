@@ -6,8 +6,6 @@
 """
 from __future__ import annotations
 
-import json
-import os
 import shutil
 import struct
 import subprocess
@@ -18,7 +16,6 @@ ROOT = Path(__file__).resolve().parent
 POB_DIR = ROOT / "pob"
 POB_TAG = "v2.69.0"
 POB_REPO = "https://github.com/PathOfBuildingCommunity/PathOfBuilding.git"
-SERVER = ROOT / "bridge" / "server.py"
 TEST_BUILD = POB_DIR / "spec" / "TestBuilds" / "3.13" / "Dual Wield Cospris CoC.xml"
 
 
@@ -111,6 +108,8 @@ def self_test() -> None:
 
 def create_shortcut() -> None:
     """A desktop icon, so the program is started like any other: double-click, no command line."""
+    def q(path) -> str:   # inside a PowerShell '...' string an apostrophe is written twice
+        return str(path).replace("'", "''")
     pythonw = Path(sys.executable).with_name("pythonw.exe")
     runner = pythonw if pythonw.exists() else Path(sys.executable)
     icon = POB_DIR / "runtime" / "Path{space}of{space}Building.exe"
@@ -120,8 +119,8 @@ def create_shortcut() -> None:
         "if (Test-Path $old) { Remove-Item $old }; "
         "$link = Join-Path $desk 'Path of Building (AI).lnk'; "
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($link); "
-        f"$s.TargetPath = '{runner}'; $s.Arguments = '-X utf8 \"{ROOT / 'start_pob.py'}\"'; "
-        f"$s.WorkingDirectory = '{ROOT}'; $s.IconLocation = '{icon},0'; "
+        f"$s.TargetPath = '{q(runner)}'; $s.Arguments = '-X utf8 \"{q(ROOT / 'start_pob.py')}\"'; "
+        f"$s.WorkingDirectory = '{q(ROOT)}'; $s.IconLocation = '{q(icon)},0'; "
         "$s.Description = 'Path of Building + AI'; $s.Save(); Write-Output $link"
     )
     r = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True)
@@ -136,6 +135,11 @@ def main() -> None:
     check_environment()
     get_pob()
     if "--update" in args:
+        # files of a running PoB are locked: an update would stop halfway, with old and new files mixed
+        sys.path.insert(0, str(ROOT / "bridge"))
+        from pob_engine import GuiEngine
+        if GuiEngine.connect():
+            fail("Path of Building 창이 열려 있습니다. 창을 닫고 다시 실행해 주세요.")
         update_app()
         update_pob()
     self_test()

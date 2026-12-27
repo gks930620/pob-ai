@@ -367,9 +367,10 @@ function Korean.wants(text)
 	return Korean.editing == 0 or text:find(":%s*$") ~= nil
 end
 
-function Korean.set(on)
+function Korean.set(on, keepChoice)
 	if on and not load() then return false end
 	Korean.on = on and true or false
+	if keepChoice then return Korean.on end   -- Easy PoB: use the dictionary without changing what the PoB window opens in
 	local f = io.open(settingsFile, "w")
 	if f then
 		f:write(Korean.on and "ko" or "en")

@@ -167,15 +167,16 @@ def main(league: str) -> None:
            "priors": {"g": {k: [short(t[0] / t[2]), short(t[1] / t[2])] for k, t in P["g"].items() if k[0] == "a" and t[2] >= 2},
                       "pa": P["pa"], "pall": P["pall"], "na": P["na"], "nall": P["nall"]}}
     OUT.parent.mkdir(exist_ok=True)
-    OUT.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    print(f"{OUT}: {OUT.stat().st_size / 1e6:.1f} MB, trained {out['trained']} on {out['builds']} builds")
+    new = OUT.with_suffix(".new")   # takes the place of the shipped file only after the check below
+    new.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    print(f"{OUT}: {new.stat().st_size / 1e6:.1f} MB, trained {out['trained']} on {out['builds']} builds")
 
     # the same questions to both
     nodes = json.loads((folder / "nodes.json").read_text(encoding="utf-8"))
     notable = {i for i, n in nodes.items() if n.get("type") == "Notable"}
     rows = [r for r in read_rows(folder / "scan.jsonl") if r["variant"] == 0]
     random.Random(1).shuffle(rows)
-    full, lite, worst, same = Advisor(folder / "model.pt"), LiteAdvisor(OUT), 0.0, 0
+    full, lite, worst, same = Advisor(folder / "model.pt"), LiteAdvisor(new), 0.0, 0
     began = [0.0, 0.0]
     for r in rows[:20]:
         d = {"skill": r["skill"], "ascendancy": r["ascendancy"], "weapons": r["weapons"], "dps": r["dps"], "ehp": r["ehp"],
@@ -195,7 +196,9 @@ def main(league: str) -> None:
     print(f"checked on 20 builds: candidate lists {same / 20:.1%} the same, largest difference in a preference {worst:.5f}")
     print(f"time per build: PyTorch {began[0] / 20:.2f}s, plain Python {began[1] / 20:.2f}s")
     if worst > 0.001 or same / 20 < 0.98:
-        sys.exit("The plain version does not give the same answers. Do not ship this file.")
+        new.unlink()
+        sys.exit("The plain version does not give the same answers. The shipped file was left as it was.")
+    new.replace(OUT)
 
 
 if __name__ == "__main__":

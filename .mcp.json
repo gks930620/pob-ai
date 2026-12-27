@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "pob": {
-      "command": "python",
+      "command": "py",
       "args": ["-X", "utf8", "bridge/server.py"]
     }
   }

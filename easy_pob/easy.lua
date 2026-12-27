@@ -6,7 +6,7 @@ if not Korean then
 	BRIDGE_DIR = EASY_BRIDGE_DIR
 	dofile(BRIDGE_DIR .. "/korean.lua")
 end
-pcall(Korean.set, true)
+pcall(Korean.set, true, true)   -- load the dictionary; the PoB window's language choice stays as it is
 Korean.on = false -- only used as a dictionary here; PoB itself keeps drawing nothing
 
 local function strip(s)
@@ -400,6 +400,9 @@ function bridge.easy_set_flask(slotName, on)
 	local slot = build.itemsTab.slots[slotName]
 	if not slot then return { error = "없는 칸입니다" } end
 	slot.active = on and true or false
+	-- the item set is what PoB saves; without it the choice is gone after saving or undoing a suggestion
+	local set = build.itemsTab.activeItemSet
+	if set and set[slotName] then set[slotName].active = slot.active end
 	build.itemsTab:AddUndoState()
 	recalc()
 	return true

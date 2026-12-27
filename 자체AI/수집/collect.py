@@ -20,6 +20,7 @@ Rules this keeps to:
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import sys
 import time
@@ -102,12 +103,13 @@ def get(url: str, pace: Pace):
             if ex.code < 500:
                 raise
             reason = f"error {ex.code}"
-        except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as ex:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError, ValueError) as ex:
             reason = str(ex)[:80]
         print(f"  the site does not answer ({reason}); next try in {outage(down)}s", flush=True)
         time.sleep(outage(down))
         down += 1
-    return None
+    # not "this character is private": stop, so nothing is written down as unavailable by mistake
+    sys.exit("The site keeps asking for pauses. Stopped; run again later and it continues where it was.")
 
 
 def settle(kind: str, pace: Pace, headers) -> Pace:
@@ -146,7 +148,13 @@ def entries(league: str) -> list[dict]:
     path = DATA / league / "ladder.jsonl"
     if not path.exists():
         sys.exit("Run the 'ladder' step first.")
-    return [json.loads(line) for line in path.open(encoding="utf-8") if line.strip()]
+    out = []
+    for line in path.open(encoding="utf-8"):
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass   # an empty line, or one cut short when the window was closed
+    return out
 
 
 def builds(league: str, limit: int, to_rank: int = 0) -> None:
@@ -172,7 +180,9 @@ def builds(league: str, limit: int, to_rank: int = 0) -> None:
             with skipped.open("a", encoding="utf-8") as f:
                 f.write(f"{rank}\n")
             continue
-        target.write_text(json.dumps({"ladder": e, "items": items, "passives": tree}, ensure_ascii=False), encoding="utf-8")
+        part = target.with_suffix(".part")   # whole or not at all: a half file would be skipped as "done" for ever
+        part.write_text(json.dumps({"ladder": e, "items": items, "passives": tree}, ensure_ascii=False), encoding="utf-8")
+        part.replace(target)
         done += 1
         if done % 10 == 0 or done == limit:
             pacing = ", ".join(f"{n.replace('backend-', '').replace('-request-limit', '')} every {x.gap:.0f}s" for n, x in PACES.items())

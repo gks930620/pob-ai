@@ -23,9 +23,17 @@ def lua_str(path: Path) -> str:
     return '"' + path.as_posix().replace('"', '\\"') + '"'
 
 
-def start() -> subprocess.Popen:
+def start() -> subprocess.Popen | None:
     if not EXE.exists():
         raise SystemExit("Path of Building이 아직 없습니다. 설치.bat을 먼저 실행해 주세요.")
+    sys.path.insert(0, str(ROOT / "bridge"))
+    # One window at a time: a second one would take over the connection file of the first,
+    # and the AI panel of the first would stop answering.
+    from pob_engine import GuiEngine
+    if GuiEngine.connect():
+        import progress_win
+        progress_win.tell(TITLE, "Path of Building이 이미 켜져 있습니다.\n\n작업 표시줄에서 열려 있는 창을 눌러 주세요.")
+        return None
     STATE.unlink(missing_ok=True)
     # First line mirrors Launch.lua so the PoB launcher accepts the script.
     LAUNCHER.write_text(
@@ -35,7 +43,6 @@ def start() -> subprocess.Popen:
         'dofile(BRIDGE_DIR .. "/gui_bridge.lua")\n',
         encoding="utf-8",
     )
-    sys.path.insert(0, str(ROOT / "bridge"))
     offer_update()
     first_run_icon()
     generated = ROOT / "bridge" / "generated"
@@ -127,7 +134,13 @@ def offer_update() -> None:
         have = pob_update.local_version()
         tag = json.loads(pob_update.fetch(f"https://api.github.com/repos/{pob_update.REPO}/releases/latest", 6))["tag_name"]
     except Exception:
-        return  # offline or GitHub unreachable: try again at the next start
+        # offline or GitHub unreachable: try again at the next start, but keep a "no" to our own update
+        try:
+            note.parent.mkdir(exist_ok=True)
+            note.write_text(json.dumps(seen), encoding="utf-8")
+        except OSError:
+            pass
+        return
     seen["checked"] = today
     if have and tag.lstrip("v") != have and seen.get("skipped") != tag:
         if progress_win.ask(TITLE, f"Path of Building 새 버전이 나왔습니다.\n\n현재 {have}  →  새 버전 {tag.lstrip('v')}\n\n"
@@ -170,8 +183,8 @@ def ensure_korean_dictionary() -> None:
 
 if __name__ == "__main__":
     try:
-        start()
-        print("Path of Building is starting.")
+        if start():
+            print("Path of Building is starting.")
     except SystemExit as ex:
         if ex.code in (0, None):  # an ordinary end, e.g. handing over to the updated program
             raise

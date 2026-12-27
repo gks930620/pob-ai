@@ -66,6 +66,14 @@ python install.py
 
 버전 1.0.1까지 있던 Claude 입력창과 Claude 도구 등록은 뺐습니다. `bridge/server.py`(PoB를 도구로 여는 MCP 서버)는 개발용으로 저장소에 남아 있지만 설치 과정에서 등록하지 않습니다.
 
+## 문서
+
+- [사용법.txt](사용법.txt): 단계별 사용법과 자주 묻는 것
+- [사용자_문서/프로젝트_개요.md](사용자_문서/프로젝트_개요.md): 목표, 구조, 폴더 안내, 지금 상태
+- [사용자_문서/작업_기록.md](사용자_문서/작업_기록.md): 지금까지 한 일
+- [자체AI/README.md](자체AI/README.md): 자체 AI를 어떻게 만들었는지
+- [easy_pob/README.md](easy_pob/README.md): 쉬운 PoB
+
 ## 한계
 
 - Windows 전용, PoE1 전용입니다.

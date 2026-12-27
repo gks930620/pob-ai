@@ -58,7 +58,7 @@ controls.start = new("ButtonControl"):ButtonControl(nil, {
 	function() local x = panelRect() return x + PAD end, 76, 150, 26 }, "트리 다듬기 시작", function()
 	ai.messages, ai.scroll = {}, 0
 	ai.request, ai.kind, ai.stop = ai.goal, "tree", false
-	ai.busy, ai.status = true, "자체 AI를 부르는 중"
+	ai.busy, ai.status, ai.asked = true, "자체 AI를 부르는 중", GetTime()
 end)
 controls.start.enabled = function() return not ai.busy end
 
@@ -70,7 +70,7 @@ controls.suggest = new("ButtonControl"):ButtonControl(nil, {
 	function() local x = panelRect() return x + PAD end, 108, 150, 26 }, "장비·젬 추천", function()
 	ai.messages, ai.scroll = {}, 0
 	ai.request, ai.kind, ai.stop = ai.goal, "suggest", false
-	ai.busy, ai.status = true, "자체 AI를 부르는 중"
+	ai.busy, ai.status, ai.asked = true, "자체 AI를 부르는 중", GetTime()
 end)
 controls.suggest.enabled = function() return not ai.busy end
 controls.budget = new("ButtonControl"):ButtonControl(nil, {
@@ -280,6 +280,11 @@ function panel.draw()
 	for _, msg in ipairs(ai.messages) do
 		for _, l in ipairs(linesFor(msg, maxW)) do all[#all + 1] = l end
 	end
+	-- nobody took the request: the helper program is gone. Unlock the buttons and say so (the line below)
+	-- instead of waiting for ever.
+	if ai.request and GetTime() - ai.agentSeen > 8000 and GetTime() - (ai.asked or 0) > 8000 then
+		ai.request, ai.busy, ai.status = nil, false, nil
+	end
 	if ai.busy then
 		local dots = string.rep(".", 1 + math.floor(GetTime() / 400) % 3)
 		all[#all + 1] = "^xD9A066" .. (ai.status or "찾는 중") .. dots
@@ -394,6 +399,7 @@ function panel.api.ai_open(open, goal, kind, budget, parts)
 	if goal then
 		ai.kind = kind or "tree"
 		ai.goal, ai.request, ai.stop = goal, goal, false
+		ai.asked = math.huge   -- started by a test, which may leave the window in the background: never given up on
 		ai.busy, ai.status = true, "자체 AI를 부르는 중"
 	end
 	return ai.open

@@ -44,9 +44,9 @@ def main(league: str, limit: int, again: bool = False) -> None:
             target = out / (raw.stem + ".xml")
             if (target.exists() and not again) or done >= limit:
                 continue
-            d = json.loads(raw.read_text(encoding="utf-8"))
-            char = d["items"].get("character") or d["ladder"]["character"]
             try:
+                d = json.loads(raw.read_text(encoding="utf-8"))
+                char = d["items"].get("character") or d["ladder"]["character"]
                 engine.new()
                 info = engine.call("import_character", json.dumps(char), json.dumps(d["items"]), json.dumps(d["passives"]))
                 engine.run("search.fight_settings()")

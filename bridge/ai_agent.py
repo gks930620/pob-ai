@@ -6,7 +6,8 @@ one round at a time, writing each change into the panel. When the trained model
 is there (자체AI/모델/model.json, or one trained on this PC), the model advises every round;
 without them the search still works on Path of Building's own numbers.
 
-Nothing leaves this PC: no account, no subscription, no internet.
+No account and no subscription. The tree search stays on this PC; only [장비·젬 추천] goes online,
+to ask the official trade site for prices.
 
 Started by start_pob.py; exits when the PoB process is gone.
 """
@@ -167,6 +168,9 @@ class Agent:
         except LuaError as ex:
             log(f"search stopped: {ex}")
             self.say(g, "error", f"중간에 멈췄습니다: {ex}")
+        except Exception as ex:   # a broken file, an unexpected answer: say it and stay alive for the next request
+            log(f"search failed: {ex!r}")
+            self.say(g, "error", f"중간에 멈췄습니다: {str(ex)[:200]}")
         finally:
             self.status(g, False)
 

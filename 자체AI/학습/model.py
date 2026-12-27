@@ -173,4 +173,10 @@ def load(path: Path):
 
 
 def read_rows(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.open(encoding="utf-8") if line.strip()]
+    rows = []
+    for line in path.open(encoding="utf-8"):
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            pass   # an empty line, or the last one cut short when a scan was closed
+    return rows

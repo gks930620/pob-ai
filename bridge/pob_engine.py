@@ -239,8 +239,12 @@ class GuiEngine(PobEngine):
                     buf += chunk
         except OSError as ex:
             raise LuaError(f"PoB window is not responding: {ex}") from None
-        reply = json.loads(buf.decode("utf-8"))
-        if not reply.get("ok"):
+        try:
+            reply = json.loads(buf.decode("utf-8"))
+        except ValueError:
+            raise LuaError("PoB window is not responding: no answer") from None
+        if not isinstance(reply, dict) or not reply.get("ok"):
+            reply = reply if isinstance(reply, dict) else {}
             raise LuaError(reply.get("error") or "unknown error")
         return json.loads(reply["result"]) if reply.get("result") else None
 

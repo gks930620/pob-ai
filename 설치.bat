@@ -15,7 +15,11 @@ set PY=python
 if exist "python\python.exe" set PY=python\python.exe
 if exist "python\python.exe" goto :have_git
 
-where python >nul 2>nul
+rem "있는지"가 아니라 실제로 실행되는지 봅니다 (Windows의 가짜 python.exe는 설치 안내만 띄움)
+py -c "" >nul 2>nul
+if not errorlevel 1 set PY=py
+if not errorlevel 1 goto :have_python
+python -c "" >nul 2>nul
 if not errorlevel 1 goto :have_python
 echo  [!] Python이 없습니다.
 choice /c YN /m "  지금 Python을 설치할까요 [Microsoft winget 사용]"

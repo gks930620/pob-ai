@@ -27,6 +27,17 @@ sys.path.insert(0, str(HERE.parent.parent / "bridge"))
 from pob_engine import PobEngine  # noqa: E402
 
 
+def whole_rows(path: Path) -> list[dict]:
+    """The rows of a table, without a last line that was cut short when a scan was closed."""
+    rows = []
+    for line in path.open(encoding="utf-8"):
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            pass
+    return rows
+
+
 def drop_outdated(folder: Path, target: Path, skipped: Path) -> None:
     """Throw away material whose build is now understood differently (another main skill, other damage),
     so a fix in the engine or in search.lua only costs the builds it touches. Compares with summary.jsonl."""
@@ -35,7 +46,7 @@ def drop_outdated(folder: Path, target: Path, skipped: Path) -> None:
         r = json.loads(line)
         now[f'{r["rank"]:05d}'] = r["info"]
     good, first = [], {}
-    rows = [json.loads(line) for line in target.open(encoding="utf-8") if line.strip()]
+    rows = whole_rows(target)
     for r in rows:
         if r["variant"] == 0:
             i = now.get(r["rank"], {})
@@ -73,7 +84,7 @@ def main(league: str, variants: int, limit: int, shard: tuple[int, int] | None =
         drop_outdated(folder, whole, out / "skipped.txt")
     for f in [whole, *out.glob("scan.part*.jsonl")]:
         if f.exists():
-            seen |= {json.loads(line)["rank"] for line in f.open(encoding="utf-8") if line.strip()}
+            seen |= {r["rank"] for r in whole_rows(f)}
     for f in [out / "skipped.txt", *out.glob("skipped.part*.txt")]:
         if f.exists():
             seen |= set(f.read_text(encoding="utf-8").split())
